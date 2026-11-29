@@ -74,6 +74,30 @@ pub fn proportional_scroll_target(
     slave_scroll_frac * slave_scroll_max.max(1.0)
 }
 
+/// Clamp a horizontal scroll value to the adjustment's valid range.
+///
+/// `GtkAdjustment` allows values in `[lower, upper - page_size]`; when the
+/// content is narrower than the viewport the upper bound collapses onto
+/// `lower`. Non-finite inputs (e.g. a `NaN` from a not-yet-laid-out
+/// adjustment) fall back to `lower` so callers never write `NaN` into another
+/// pane.
+pub fn horizontal_sync_value(value: f64, lower: f64, upper: f64, page_size: f64) -> f64 {
+    let lower = if lower.is_finite() { lower } else { 0.0 };
+    let upper = if upper.is_finite() { upper } else { lower };
+    let page_size = if page_size.is_finite() {
+        page_size.max(0.0)
+    } else {
+        0.0
+    };
+    let max_value = (upper - page_size).max(lower);
+
+    if value.is_finite() {
+        value.clamp(lower, max_value)
+    } else {
+        lower
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +148,34 @@ mod tests {
             proportional_scroll_target(master_value, 100.0, 99.0, 99.0, 99.0, &chunks, 0, 1);
         // slave_line = 30 -> fraction 30/99 -> ~30.
         assert!((target - 30.0).abs() < 0.5, "target was {target}");
+    }
+
+    #[test]
+    fn horizontal_passthrough_in_range() {
+        assert_eq!(horizontal_sync_value(42.0, 0.0, 100.0, 10.0), 42.0);
+    }
+
+    #[test]
+    fn horizontal_clamps_below_lower() {
+        assert_eq!(horizontal_sync_value(-5.0, 0.0, 100.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn horizontal_clamps_above_max() {
+        assert_eq!(horizontal_sync_value(500.0, 0.0, 100.0, 10.0), 90.0);
+    }
+
+    #[test]
+    fn horizontal_degenerate_upper_le_page() {
+        assert_eq!(horizontal_sync_value(10.0, 0.0, 5.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn horizontal_non_finite_falls_back_to_lower() {
+        assert_eq!(horizontal_sync_value(f64::NAN, 7.0, 100.0, 10.0), 7.0);
+        assert_eq!(horizontal_sync_value(f64::INFINITY, 7.0, 100.0, 10.0), 7.0);
+        assert_eq!(horizontal_sync_value(10.0, f64::NAN, 100.0, 10.0), 10.0);
+        assert_eq!(horizontal_sync_value(10.0, 0.0, f64::NAN, 10.0), 0.0);
+        assert_eq!(horizontal_sync_value(10.0, 0.0, 100.0, f64::NAN), 10.0);
     }
 }
