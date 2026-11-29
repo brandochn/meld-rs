@@ -2252,6 +2252,9 @@ impl FileDiff {
         }
 
         let scroll_lock: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        // Honors the "Lock Scrolling" toggle: when locked, no pane follows
+        // another on either axis.
+        let lock_scrolling = Rc::clone(&self.lock_scrolling);
 
         // While a huge buffer is still being laid out, `vadjustment.upper()`
         // keeps growing. Mapping with a stale `upper` makes the slave pane
@@ -2283,8 +2286,9 @@ impl FileDiff {
             let view0_01 = view0.clone();
             let view1_01 = view1.clone();
             let uppers_01 = Rc::clone(&last_uppers);
+            let lock_scrolling_01 = Rc::clone(&lock_scrolling);
             a0.connect_value_changed(move |master_adj| {
-                if lock_0_to_1.get() {
+                if lock_0_to_1.get() || lock_scrolling_01.get() {
                     return;
                 }
                 let Some(slave_adj) = a1_weak.upgrade() else {
@@ -2316,8 +2320,9 @@ impl FileDiff {
             let view0_10 = view0.clone();
             let view1_10 = view1.clone();
             let uppers_10 = Rc::clone(&last_uppers);
+            let lock_scrolling_10 = Rc::clone(&lock_scrolling);
             a1.connect_value_changed(move |master_adj| {
-                if lock_1_to_0.get() {
+                if lock_1_to_0.get() || lock_scrolling_10.get() {
                     return;
                 }
                 let Some(slave_adj) = a0_weak.upgrade() else {
@@ -2349,8 +2354,9 @@ impl FileDiff {
             if let (Some(a1b), Some(a2)) = (adj1b, adj2) {
                 let a1b_weak = a1b.downgrade();
                 let lock3 = Rc::clone(&scroll_lock);
+                let lock_scrolling_32 = Rc::clone(&lock_scrolling);
                 a2.connect_value_changed(move |adj| {
-                    if lock3.get() {
+                    if lock3.get() || lock_scrolling_32.get() {
                         return;
                     }
                     if let Some(target) = a1b_weak.upgrade() {
@@ -2364,8 +2370,9 @@ impl FileDiff {
                 });
                 let a2_weak = a2.downgrade();
                 let lock4 = Rc::clone(&scroll_lock);
+                let lock_scrolling_12 = Rc::clone(&lock_scrolling);
                 a1b.connect_value_changed(move |adj| {
-                    if lock4.get() {
+                    if lock4.get() || lock_scrolling_12.get() {
                         return;
                     }
                     if let Some(target) = a2_weak.upgrade() {
@@ -2376,6 +2383,54 @@ impl FileDiff {
                             lock4.set(false);
                         }
                     }
+                });
+            }
+        }
+
+        // Horizontal scroll sync: copy the raw value across panes, mirroring
+        // the original Meld's `_sync_hscroll`. Horizontal positions map 1:1 by
+        // pixel, so no chunk-aware mapping is needed.
+        let hscroll_lock: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let hadjustments: Vec<gtk::Adjustment> = self
+            .panes
+            .iter()
+            .filter_map(|p| p.view.hadjustment())
+            .collect();
+        if hadjustments.len() >= 2 {
+            for (i, master_adj) in hadjustments.iter().enumerate() {
+                let slaves: Vec<_> = hadjustments
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, a)| a.downgrade())
+                    .collect();
+                let lock = Rc::clone(&hscroll_lock);
+                let lock_scrolling_h = Rc::clone(&lock_scrolling);
+                master_adj.connect_value_changed(move |adj| {
+                    if lock.get() || lock_scrolling_h.get() {
+                        return;
+                    }
+                    let value = crate::diff::scroll_map::horizontal_sync_value(
+                        adj.value(),
+                        adj.lower(),
+                        adj.upper(),
+                        adj.page_size(),
+                    );
+                    lock.set(true);
+                    for slave_weak in &slaves {
+                        if let Some(slave) = slave_weak.upgrade() {
+                            let slave_value = crate::diff::scroll_map::horizontal_sync_value(
+                                value,
+                                slave.lower(),
+                                slave.upper(),
+                                slave.page_size(),
+                            );
+                            if (slave.value() - slave_value).abs() > 0.5 {
+                                slave.set_value(slave_value);
+                            }
+                        }
+                    }
+                    lock.set(false);
                 });
             }
         }
