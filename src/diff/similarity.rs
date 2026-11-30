@@ -101,12 +101,10 @@ impl SimilarityMap {
 
         // Try matching each unmatched left line against right lines within
         // a window centred on the "expected" position (same relative index).
-        for li in 0..left_fps.len() {
+        for (li, (left_idx, left_fp)) in left_fps.into_iter().enumerate() {
             if li % 100 == 0 && cancel.load(Ordering::SeqCst) {
                 return map;
             }
-            let (left_idx, left_fp) = left_fps[li];
-            let left_idx = unmatched_left[li];
             // Expected right index: same proportion through the file
             let expected_right = if left.len() > 0 && right.len() > 0 {
                 (left_idx * right.len()) / left.len()
@@ -117,9 +115,7 @@ impl SimilarityMap {
             let window_end = (expected_right + window).min(right.len());
 
             // Find matching right candidates
-            for ri in 0..right_fps.len() {
-                let (right_idx, right_fp) = right_fps[ri];
-                let right_idx = unmatched_right[ri];
+            for (right_idx, right_fp) in right_fps.iter().copied() {
                 if right_idx < window_start || right_idx >= window_end {
                     continue; // Outside search window
                 }

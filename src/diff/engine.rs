@@ -1236,7 +1236,6 @@ fn tokenize_with_offsets(line: &str) -> (Vec<String>, Vec<usize>) {
                     tokens.push("_".to_string());
                     offsets.push(i);
                     i += 1;
-                    word_start = i;
                     // Find next alphanumeric start
                     while i < len && !chars[i].is_alphanumeric() && chars[i] != '_' {
                         tokens.push(chars[i].to_string());
