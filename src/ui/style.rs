@@ -29,6 +29,7 @@ use libadwaita as adw;
 use sourceview5 as gsv;
 
 use crate::diff::engine::DiffOp;
+use crate::utils::color::{alpha_tint, rgb_to_hex};
 
 /// An RGB colour with components in the `0.0..=1.0` range.
 pub type Rgb = (f64, f64, f64);
@@ -48,6 +49,15 @@ const REPLACE_FILL_DARK: Rgb = (0.0, 0.1961, 0.4); // #003266
 const REPLACE_LINE_DARK: Rgb = (0.0, 0.3255, 0.6510); // #0053a6
 const CONFLICT_FILL_DARK: Rgb = (0.4784, 0.1647, 0.1569); // #7a2a28
 const CONFLICT_LINE_DARK: Rgb = (0.6745, 0.2314, 0.2235); // #ac3b39
+
+/// Tint alpha for the current chunk in the light theme.
+///
+/// Mirrors `meld:current-chunk-highlight` in `meld-base.style-scheme.xml.in`.
+const CURRENT_CHUNK_ALPHA_LIGHT: f64 = 0.5;
+/// Tint alpha for the current chunk in the dark theme.
+///
+/// Mirrors `meld:current-chunk-highlight` in `meld-dark.style-scheme.xml.in`.
+const CURRENT_CHUNK_ALPHA_DARK: f64 = 0.06;
 
 /// Whether the application is currently using a dark appearance.
 ///
@@ -99,6 +109,27 @@ pub fn fill_color(op: DiffOp) -> Option<Rgb> {
         }),
         DiffOp::Equal => None,
     }
+}
+
+/// Alpha of the white overlay used to mark the current chunk, matching Meld's
+/// `meld:current-chunk-highlight` style scheme entry.
+pub fn current_chunk_highlight_alpha() -> f64 {
+    if is_dark() {
+        CURRENT_CHUNK_ALPHA_DARK
+    } else {
+        CURRENT_CHUNK_ALPHA_LIGHT
+    }
+}
+
+/// Theme-aware fill tinted with the current-chunk overlay, flattened to an
+/// opaque RGB so it can be used as a `paragraph-background`.
+pub fn current_chunk_fill_rgb(op: DiffOp) -> Option<Rgb> {
+    fill_color(op).map(|base| alpha_tint(base, current_chunk_highlight_alpha()))
+}
+
+/// Hex string for [`current_chunk_fill_rgb`].
+pub fn current_chunk_fill_hex(op: DiffOp) -> Option<String> {
+    current_chunk_fill_rgb(op).map(rgb_to_hex)
 }
 
 /// Outline (saturated line-background) colour for a chunk of the given op.

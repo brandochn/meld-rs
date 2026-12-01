@@ -83,6 +83,10 @@ pub struct ActionGutter {
     pressed_chunk: Rc<RefCell<Option<usize>>>,
     /// Registered action callback.
     action_callback: Rc<RefCell<Option<ActionCallback>>>,
+    /// Currently highlighted chunk index (shared with the page).
+    current_chunk: Rc<Cell<Option<usize>>>,
+    /// Tint colour for the highlighted chunk.
+    current_tint: Rc<Cell<Option<(f64, f64, f64)>>>,
     /// Button hit-test rectangles: (x1, y1, x2, y2, chunk_index).
     buttons: Rc<RefCell<Vec<(f64, f64, f64, f64, usize)>>>,
     /// Pending copy-up/-down popover (if any).
@@ -107,6 +111,8 @@ impl ActionGutter {
         let pressed = Rc::new(RefCell::new(None::<usize>));
         let buttons = Rc::new(RefCell::new(Vec::<(f64, f64, f64, f64, usize)>::new()));
         let action_mode = Rc::new(Cell::new(ActionMode::Replace));
+        let current_chunk = Rc::new(Cell::new(None::<usize>));
+        let current_tint = Rc::new(Cell::new(None::<(f64, f64, f64)>));
 
         let da_weak = drawing_area.downgrade();
         if let Some(vadj) = source_view.vadjustment() {
@@ -263,6 +269,8 @@ impl ActionGutter {
         let draw_pressed = Rc::clone(&pressed);
         let draw_buttons = Rc::clone(&buttons);
         let draw_mode = Rc::clone(&action_mode);
+        let draw_current = Rc::clone(&current_chunk);
+        let draw_tint = Rc::clone(&current_tint);
 
         drawing_area.set_draw_func(move |da, cr, width, height| {
             let chunks = draw_chunks.borrow();
@@ -370,9 +378,15 @@ impl ActionGutter {
 
                 let is_hovered = hovered == Some(i);
                 let is_pressed = pressed == Some(i);
+                let chunk_tint = if draw_current.get() == Some(i) {
+                    draw_tint.get()
+                } else {
+                    None
+                };
 
                 draw_chunk_action(
                     cr, chunk, w, rect_y, rect_h, content, draw_dir, is_hovered, is_pressed, mode,
+                    chunk_tint,
                 );
 
                 // Hit-test rectangle
@@ -392,6 +406,8 @@ impl ActionGutter {
             hovered_chunk: hovered,
             pressed_chunk: pressed,
             action_callback: action_cb_click,
+            current_chunk,
+            current_tint,
             buttons,
             copy_popover: RefCell::new(None),
         }
@@ -405,6 +421,15 @@ impl ActionGutter {
     /// Update displayed chunks (called after a diff recompute).
     pub fn set_chunks(&self, chunks: &[Chunk]) {
         self.chunks.replace(chunks.to_vec());
+        self.current_chunk.set(None);
+        self.current_tint.set(None);
+        self.drawing_area.queue_draw();
+    }
+
+    /// Set (or clear) the chunk highlighted as current.
+    pub fn set_current_chunk(&self, idx: Option<usize>, tint: Option<(f64, f64, f64)>) {
+        self.current_chunk.set(idx);
+        self.current_tint.set(tint);
         self.drawing_area.queue_draw();
     }
 
@@ -451,6 +476,7 @@ fn draw_chunk_action(
     hovered: bool,
     pressed: bool,
     mode: ActionMode,
+    current_tint: Option<(f64, f64, f64)>,
 ) {
     let (lr, lg, lb) = match style::line_color(chunk.op) {
         Some(c) => c,
@@ -466,6 +492,11 @@ fn draw_chunk_action(
         // up with the link-map connector and the panes' paragraph backgrounds
         // with no 1px step at the boundary.
         if let Some((r, g, b)) = style::fill_color(chunk.op) {
+            cr.set_source_rgb(r, g, b);
+            cr.rectangle(-0.5, y, width + 1.0, h);
+            cr.fill().ok();
+        }
+        if let Some((r, g, b)) = current_tint {
             cr.set_source_rgb(r, g, b);
             cr.rectangle(-0.5, y, width + 1.0, h);
             cr.fill().ok();

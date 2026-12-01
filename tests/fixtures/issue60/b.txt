@@ -1,0 +1,13 @@
+line 01 common
+line 02 common
+line 03 replace new
+line 04 common
+line 05 common
+line 07 common
+line 08 anchor
+inserted line only in B
+line 09 common
+line 10 common
+line 11 common
+line 12 common
+line 13 common

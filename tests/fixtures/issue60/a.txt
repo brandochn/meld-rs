@@ -1,0 +1,12 @@
+line 01 common
+line 02 common
+line 03 replace old
+line 04 common
+line 05 common
+line 06 only in A
+line 07 common
+line 08 anchor
+line 09 common
+line 10 common
+line 11 common
+line 12 common
