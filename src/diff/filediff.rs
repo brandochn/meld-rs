@@ -50,6 +50,12 @@ use crate::window::{ChangeActionSensitivity, MeldPage};
 /// Callback invoked when a page's busy state changes.
 type BusyWatch = Rc<RefCell<Option<Box<dyn Fn() + 'static>>>>;
 
+/// Callback invoked when change-action sensitivity may have changed.
+type ChangeActionWatch = Rc<RefCell<Option<Box<dyn Fn() + 'static>>>>;
+
+/// Name of the text tag used to mark the chunk under the cursor.
+const CURRENT_CHUNK_TAG: &str = "meld-current-chunk-highlight";
+
 /// The main file-comparison view supporting 2 or 3 panes.
 pub struct FileDiff {
     /// Top-level vertical container.
@@ -81,6 +87,8 @@ pub struct FileDiff {
     current_chunk_idx: Rc<Cell<Option<usize>>>,
     /// Tracks the currently focused pane index for action targeting.
     focused_pane: Rc<Cell<usize>>,
+    /// Shared current-chunk highlight state across panes and gutters.
+    highlighter: Rc<CurrentChunkHighlight>,
     /// O(1) line-to-chunk mapping for fast navigation (mirrors Meld's line cache).
     line_cache: Rc<RefCell<LineCache>>,
     /// LRU cache for inline (character-level) diff results to avoid recomputation.
@@ -113,7 +121,7 @@ pub struct FileDiff {
     /// Suppress undo recording while loading file contents.
     suppress_undo: Rc<Cell<bool>>,
     /// Callback fired when change-action sensitivity may have changed.
-    change_action_watch: Rc<RefCell<Option<Box<dyn Fn() + 'static>>>>,
+    change_action_watch: ChangeActionWatch,
     /// True while a diff / inline-tagging pipeline is pending for this page.
     busy: Rc<Cell<bool>>,
     /// Callback fired whenever `busy` changes.
@@ -146,6 +154,140 @@ struct PaneData {
     line_gutter: ChunkGutterRenderer,
     /// Transparent DrawingArea overlay that draws Insert boundary markers.
     insert_overlay: gtk::DrawingArea,
+}
+
+/// Shared state for the current-chunk highlight.
+///
+/// `FileDiff` owns the only strong reference; long-lived signal handlers and
+/// diff-completion callbacks capture a `Weak` so closing a tab releases the
+/// page and its widgets.
+struct CurrentChunkHighlight {
+    chunks: Rc<RefCell<Vec<Chunk>>>,
+    current_chunk_idx: Rc<Cell<Option<usize>>>,
+    focused_pane: Rc<Cell<usize>>,
+    change_action_watch: ChangeActionWatch,
+    buffers: Vec<gsv::Buffer>,
+    line_gutters: Vec<ChunkGutterRenderer>,
+    action_gutters: Vec<Rc<ActionGutter>>,
+    link_maps: Vec<Rc<LinkMap>>,
+}
+
+impl CurrentChunkHighlight {
+    fn current_idx(&self) -> Option<usize> {
+        self.current_chunk_idx.get()
+    }
+
+    /// Clear the previous highlight and paint `idx` (if valid) in panes 0/1.
+    fn refresh(&self, idx: Option<usize>) {
+        let chunk = {
+            let chunks = self.chunks.borrow();
+            idx.and_then(|i| chunks.get(i))
+                .filter(|chunk| chunk.op != DiffOp::Equal)
+                .map(|chunk| {
+                    (
+                        chunk.op,
+                        chunk.start_a,
+                        chunk.end_a,
+                        chunk.start_b,
+                        chunk.end_b,
+                    )
+                })
+        };
+        let valid_idx = if chunk.is_some() { idx } else { None };
+        let tint_rgb = chunk.and_then(|(op, ..)| style::current_chunk_fill_rgb(op));
+
+        for buffer in &self.buffers {
+            let tag_table = buffer.tag_table();
+            if let Some(tag) = tag_table.lookup(CURRENT_CHUNK_TAG) {
+                let start = buffer.start_iter();
+                let end = buffer.end_iter();
+                buffer.remove_tag(&tag, &start, &end);
+            }
+        }
+
+        if let Some((op, start_a, end_a, start_b, end_b)) = chunk {
+            if let Some(tint) = style::current_chunk_fill_hex(op) {
+                for (pi, buffer) in self.buffers.iter().enumerate().take(2) {
+                    let (start, end) = if pi == 0 {
+                        (start_a, end_a)
+                    } else {
+                        (start_b, end_b)
+                    };
+                    if start >= end {
+                        continue;
+                    }
+                    let tag_table = buffer.tag_table();
+                    let tag = match tag_table.lookup(CURRENT_CHUNK_TAG) {
+                        Some(tag) => tag,
+                        None => {
+                            let tag = gtk::TextTag::builder().name(CURRENT_CHUNK_TAG).build();
+                            tag_table.add(&tag);
+                            tag
+                        }
+                    };
+                    tag.set_property("paragraph-background", tint.as_str());
+                    let s = iter_at_line_or_end(buffer, start as i32);
+                    let e = iter_at_line_or_end(buffer, end as i32);
+                    if s.offset() < e.offset() {
+                        buffer.apply_tag(&tag, &s, &e);
+                    }
+                }
+            }
+        }
+
+        for (pi, gutter) in self.line_gutters.iter().enumerate() {
+            let highlight = if pi < 2 {
+                chunk.and_then(|(_, start_a, end_a, start_b, end_b)| {
+                    let (start, end) = if pi == 0 {
+                        (start_a, end_a)
+                    } else {
+                        (start_b, end_b)
+                    };
+                    if start >= end {
+                        return None;
+                    }
+                    let (r, g, b) = tint_rgb?;
+                    Some((
+                        start,
+                        end,
+                        gdk::RGBA::new(r as f32, g as f32, b as f32, 1.0),
+                    ))
+                })
+            } else {
+                None
+            };
+            gutter.set_highlight(highlight);
+        }
+
+        for lm in &self.link_maps {
+            lm.set_current_chunk(valid_idx);
+        }
+        for gutter in &self.action_gutters {
+            gutter.set_current_chunk(valid_idx, tint_rgb);
+        }
+        self.current_chunk_idx.set(valid_idx);
+
+        // Do not hold a `chunks` borrow while the watch runs: it may query
+        // `current_chunk()`.
+        if let Some(cb) = self.change_action_watch.borrow().as_ref() {
+            cb();
+        }
+    }
+
+    /// Resolve the chunk under the focused pane's cursor and refresh.
+    fn refresh_from_cursor(&self) {
+        let idx = if self.buffers.is_empty() {
+            None
+        } else {
+            let pane = self.focused_pane.get().min(self.buffers.len() - 1);
+            let buffer = &self.buffers[pane];
+            let offset = buffer.cursor_position();
+            let line = buffer.iter_at_offset(offset).line().max(0) as usize;
+            let chunks = self.chunks.borrow();
+            locate_change_chunk(&chunks, pane, line)
+        };
+        self.refresh(idx);
+    }
 }
 
 impl FileDiff {
@@ -432,6 +574,17 @@ impl FileDiff {
         let busy_clear_source = Rc::new(RefCell::new(None::<glib::SourceId>));
         let inline_job_source = Rc::new(RefCell::new(None::<glib::SourceId>));
 
+        let highlighter = Rc::new(CurrentChunkHighlight {
+            chunks: Rc::clone(&chunks),
+            current_chunk_idx: Rc::clone(&current_chunk_idx),
+            focused_pane: Rc::clone(&focused_pane),
+            change_action_watch: Rc::clone(&change_action_watch),
+            buffers: panes.iter().map(|p| p.buffer.clone()).collect(),
+            line_gutters: panes.iter().map(|p| p.line_gutter.clone()).collect(),
+            action_gutters: gutters.iter().take(2).cloned().collect(),
+            link_maps: link_maps.clone(),
+        });
+
         let fd = Self {
             container,
             panes,
@@ -447,6 +600,7 @@ impl FileDiff {
             loading: Rc::clone(&loading),
             current_chunk_idx,
             focused_pane,
+            highlighter,
             line_cache,
             inline_cache,
             diff_state,
@@ -1695,6 +1849,9 @@ impl FileDiff {
         // No callback fires when both sides are empty (schedule_diff returns
         // early), so a pending busy state must be cleared explicitly.
         self.set_busy(!(text_a.is_empty() && text_b.is_empty()));
+        if text_a.is_empty() && text_b.is_empty() {
+            self.highlighter.refresh(None);
+        }
 
         let busy = Rc::clone(&self.busy);
         let busy_watch = Rc::clone(&self.busy_watch);
@@ -1719,6 +1876,7 @@ impl FileDiff {
         }
 
         let ignore_blank_lines_now = self.ignore_blank_lines.get();
+        let highlighter = Rc::downgrade(&self.highlighter);
         scheduler.borrow_mut().schedule_diff(
             text_a,
             text_b,
@@ -1777,6 +1935,9 @@ impl FileDiff {
                 }
                 for g in &line_gutters {
                     g.set_chunks(&chunks.borrow());
+                }
+                if let Some(highlighter) = highlighter.upgrade() {
+                    highlighter.refresh_from_cursor();
                 }
 
                 if is_empty {
@@ -2063,6 +2224,10 @@ impl FileDiff {
             };
             self.scroll_to_line(pi, target_line);
         }
+
+        // Paint the current chunk in all participating panes before the
+        // fading orientation cue, so the fading tag keeps its priority.
+        self.highlighter.refresh(Some(target));
 
         // Brief fading highlight for visual orientation. Use the focused pane's
         // coordinates so the highlight lands on the correct lines.
@@ -2591,6 +2756,7 @@ impl FileDiff {
     fn connect_buffer_signals(&self, loading: Rc<Cell<bool>>) {
         let diff_state = Rc::clone(&self.diff_state);
         let chunks = Rc::clone(&self.chunks);
+        let highlighter = Rc::downgrade(&self.highlighter);
         let gutters = self.gutters.clone();
         let link_maps = self.link_maps.clone();
         let shared_msgarea = Rc::clone(&self.shared_msgarea);
@@ -2645,6 +2811,7 @@ impl FileDiff {
             let inline_progress_f = Rc::clone(&inline_progress);
             let busy_views_f = busy_views.clone();
             let busy_container_f = busy_container.clone();
+            let highlighter_f = highlighter.clone();
 
             self.panes[pi].buffer.connect_changed(move |_| {
                 if loading.get() || buffers.len() < 2 {
@@ -2660,6 +2827,12 @@ impl FileDiff {
                     buffer_text_lines(&buffers[1]),
                     &patterns,
                 );
+
+                if text_a.is_empty() && text_b.is_empty() {
+                    if let Some(highlighter) = highlighter_f.upgrade() {
+                        highlighter.refresh(None);
+                    }
+                }
 
                 let chunks = Rc::clone(&chunks);
                 let line_cache = Rc::clone(&line_cache);
@@ -2683,6 +2856,7 @@ impl FileDiff {
                 let busy_views_inner = busy_views_f.clone();
                 let busy_container_inner = busy_container_f.clone();
                 let diff_state_inner = Rc::clone(&diff_state);
+                let highlighter_inner = highlighter_f.clone();
 
                 // No callback fires when both sides are empty
                 // (schedule_diff returns early), so clear a pending state.
@@ -2764,6 +2938,9 @@ impl FileDiff {
                         }
                         for g in &line_gutters_inner {
                             g.set_chunks(&chunks.borrow());
+                        }
+                        if let Some(highlighter) = highlighter_inner.upgrade() {
+                            highlighter.refresh_from_cursor();
                         }
 
                         if is_empty {
@@ -3133,21 +3310,19 @@ impl FileDiff {
         }
     }
 
-    /// Update status bar with cursor position and apply current-chunk highlight.
+    /// Update status bar with cursor position and refresh the current-chunk
+    /// highlight through the shared highlighter.
     fn connect_cursor_tracking(&self) {
         let chunks = Rc::clone(&self.chunks);
         let current_chunk_idx = Rc::clone(&self.current_chunk_idx);
-        let link_maps = self.link_maps.clone();
-        let watch = Rc::clone(&self.change_action_watch);
+        let highlighter = Rc::downgrade(&self.highlighter);
 
         for (pi, pane) in self.panes.iter().enumerate() {
             let buffer = pane.buffer.clone();
             let statusbar = Rc::clone(&pane.statusbar);
             let chunks = Rc::clone(&chunks);
             let current_chunk_idx = Rc::clone(&current_chunk_idx);
-            let link_maps = link_maps.clone();
-            let watch = Rc::clone(&watch);
-            let tag_table = buffer.tag_table();
+            let highlighter = highlighter.clone();
 
             buffer.connect_cursor_position_notify(move |buf| {
                 let pos = buf.cursor_position() as u32;
@@ -3166,46 +3341,8 @@ impl FileDiff {
                 };
 
                 if current_chunk_idx.get() != new_idx {
-                    // Ensure highlight tag exists
-                    let hl_tag = "meld-current-chunk-highlight";
-                    if tag_table.lookup(hl_tag).is_none() {
-                        let tag = gtk::TextTag::builder()
-                            .name(hl_tag)
-                            .paragraph_background("rgba(255,255,255,0.5)")
-                            .build();
-                        tag_table.add(&tag);
-                    }
-
-                    // Remove old highlight
-                    let os = buf.start_iter();
-                    let oe = buf.end_iter();
-                    if let Some(tag) = tag_table.lookup(hl_tag) {
-                        buf.remove_tag(&tag, &os, &oe);
-                    }
-
-                    // Apply to new chunk (non-Equal only, matching Meld)
-                    if let Some(idx) = new_idx {
-                        let chunks = chunks.borrow();
-                        if idx < chunks.len() && chunks[idx].op != DiffOp::Equal {
-                            let (start, end) = if pi == 0 {
-                                (chunks[idx].start_a, chunks[idx].end_a)
-                            } else {
-                                (chunks[idx].start_b, chunks[idx].end_b)
-                            };
-                            let s = iter_at_line_or_end(buf, start as i32);
-                            let e = iter_at_line_or_end(buf, end as i32);
-                            if let Some(tag) = tag_table.lookup(hl_tag) {
-                                buf.apply_tag(&tag, &s, &e);
-                            }
-                        }
-                    }
-                    current_chunk_idx.set(new_idx);
-                    // Propagate current chunk to link maps for visual highlight
-                    for lm in &link_maps {
-                        lm.set_current_chunk(new_idx);
-                    }
-                    if let Some(cb) = watch.borrow().as_ref() {
-                        cb();
+                    if let Some(highlighter) = highlighter.upgrade() {
+                        highlighter.refresh(new_idx);
                     }
                 }
             });
@@ -3522,6 +3659,7 @@ impl MeldPage for FileDiff {
             // new appearance.
             refresh_diff_tags(&pane.buffer.tag_table());
         }
+        self.highlighter.refresh(self.highlighter.current_idx());
 
         // Font
         self.set_font(settings.use_system_font, &settings.custom_font);
@@ -4118,6 +4256,21 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
         let tag = gtk::TextTag::builder()
             .name("diff-insert-marker")
             .paragraph_background(style::line_hex(DiffOp::Insert).unwrap_or("#a5ff4c"))
+            .build();
+        tag_table.add(&tag);
+    }
+    // Priority order: diff fills < current-chunk tint < fading highlight.
+    // Creating all three here fixes their GtkTextTag priority deterministically,
+    // independent of the order in which they are first applied.
+    if tag_table.lookup(CURRENT_CHUNK_TAG).is_none() {
+        let tag = gtk::TextTag::builder().name(CURRENT_CHUNK_TAG).build();
+        tag_table.add(&tag);
+    }
+    if tag_table.lookup("meld-fading-highlight").is_none() {
+        let tag = gtk::TextTag::builder()
+            .name("meld-fading-highlight")
+            .background("#ffff00")
+            .paragraph_background("rgba(255,255,0,0.35)")
             .build();
         tag_table.add(&tag);
     }

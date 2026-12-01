@@ -44,6 +44,8 @@ mod imp {
         /// Visible lines for the current snapshot cycle, captured in `begin`
         /// and cleared in `end`. Used to paint continuous chunk bands.
         pub lines: RefCell<Option<gsv::GutterLines>>,
+        /// Current-chunk tint: `(start_line, end_line, colour)` for this pane.
+        pub highlight: RefCell<Option<(usize, usize, gdk::RGBA)>>,
     }
 
     #[glib::object_subclass]
@@ -167,6 +169,11 @@ mod imp {
         }
 
         fn bg_for_line(&self, line: usize) -> Option<gdk::RGBA> {
+            if let Some((start, end, color)) = *self.highlight.borrow() {
+                if line >= start && line < end {
+                    return Some(color);
+                }
+            }
             let ops = self.line_ops.borrow();
             let op = *ops.get(line)?;
             if op == DiffOp::Equal {
@@ -223,6 +230,13 @@ impl ChunkGutterRenderer {
         }
 
         self.imp().line_ops.replace(ops);
+        self.imp().highlight.replace(None);
+        self.queue_draw();
+    }
+
+    /// Set (or clear) the current-chunk tint for this pane.
+    pub fn set_highlight(&self, highlight: Option<(usize, usize, gdk::RGBA)>) {
+        self.imp().highlight.replace(highlight);
         self.queue_draw();
     }
 }

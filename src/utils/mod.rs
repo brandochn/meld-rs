@@ -2,6 +2,7 @@
 //!
 //! Provides encoding detection, file operations, text filtering, and background task scheduling.
 
+pub mod color;
 pub mod encoding;
 pub mod external;
 pub mod file_utils;
