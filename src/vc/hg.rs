@@ -78,7 +78,7 @@ impl Vc for Mercurial {
 
     fn get_conflict_path(
         &self,
-        relative_path: &str,
+        _relative_path: &str,
         _cwd: &str,
         kind: ConflictKind,
     ) -> Result<String, VcError> {
