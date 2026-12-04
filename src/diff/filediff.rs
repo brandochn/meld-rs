@@ -3319,6 +3319,7 @@ impl FileDiff {
 
         for (pi, pane) in self.panes.iter().enumerate() {
             let buffer = pane.buffer.clone();
+            let view = pane.view.clone();
             let statusbar = Rc::clone(&pane.statusbar);
             let chunks = Rc::clone(&chunks);
             let current_chunk_idx = Rc::clone(&current_chunk_idx);
@@ -3344,6 +3345,15 @@ impl FileDiff {
                     if let Some(highlighter) = highlighter.upgrade() {
                         highlighter.refresh(new_idx);
                     }
+                }
+
+                // GtkSourceView only redraws the text view on cursor movement
+                // (`buffer_cursor_moved_cb`), so the gutter's current-line
+                // background lags until the pointer enters the gutter. Redraw
+                // the gutter here to keep it in sync, mirroring
+                // `gtk_source_view_queue_draw()`.
+                if view.is_highlight_current_line() {
+                    gsv::prelude::ViewExt::gutter(&view, gtk::TextWindowType::Left).queue_draw();
                 }
             });
         }
