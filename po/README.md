@@ -29,29 +29,49 @@ warns if the catalogs are absent from the distribution directory.
 If `msgfmt` is not installed at build time, the build still succeeds with a
 warning and the resulting binary is English-only.
 
-## Maintenance: do NOT run `msgmerge` on these catalogs
+## Maintenance: never run `msgmerge` on these catalogs
 
 These catalogs are treated as **read-only, vendored upstream data**. They must
-not be regenerated or merged against a meld-rs-generated template:
+not be regenerated or merged against a meld-rs-generated template with
+`msgmerge --update`: a POT that only covers meld-rs marks the bulk of Meld's
+entries obsolete (measured on `de.po`: 544 translated → 6, with 660 entries
+obsoleted). Obsolete entries are omitted from the compiled `.mo`, so this
+silently removes most translations.
 
-- meld-rs contributes ~150 msgids, while Meld's catalogs contain ~547. Running
-  `msgmerge --update po/<lang>.po meld-rs.pot` therefore marks the bulk of the
-  catalog obsolete (measured on `de.po`: translated entries dropped 547 → 7,
-  with 660 entries obsoleted). Obsolete entries are omitted from the compiled
-  `.mo`, so this silently removes most translations.
-- GNU gettext has no Rust support (`xgettext` reports `language 'Rust' unknown`),
-  so a meld-rs template cannot be produced with `xgettext` anyway.
+### Generating the template
 
-If meld-rs-only strings ever need translating, the researched path is:
+`po/meld-rs.pot` is generated from `src/` by the in-repo extractor
+`tools/extract-msgids` (a small `proc-macro2` binary; no AGPL tooling):
 
-1. extract with a Rust-aware tool (`xtr`, or a small custom `syn`/
-   `proc_macro2` extractor) into `po/meld-rs.pot`; then
-2. merge **non-destructively** with `msgcat --use-first` (a union that keeps
-   every existing translation and appends new msgids untranslated), never with
-   `msgmerge --update`;
+```bash
+cargo run --manifest-path tools/extract-msgids/Cargo.toml -- --output po/meld-rs.pot
+cargo run --manifest-path tools/extract-msgids/Cargo.toml -- --check
+```
 
-or, alternatively, keep a separate catalog domain for meld-rs-only strings and
-add it to the runtime lookup as a fallback behind the Meld domain.
+The extractor collects every `tr!("literal")` and the fixed strings declared in
+`tools/extract-msgids/config.toml` (helper arguments, column labels, enum
+labels). `--check` compares msgids and header with the committed POT and ignores
+`#:` location lines, so moving code does not invalidate the template.
+
+### Updating the catalogs (opt-in)
+
+`scripts/update-po.sh` adds new msgids with `msgcat --use-first` (a union that
+keeps every existing translation) and sorts the catalogs; it refuses to write a
+catalog whose translated count drops:
+
+```bash
+scripts/update-po.sh            # dry-run (default)
+scripts/update-po.sh --check    # same as default
+scripts/update-po.sh --write    # apply to po/*.po
+```
+
+`--po-dir DIR` operates on a copy. The vendored catalogs are not modified by
+this repository's build or tests; the script is run deliberately when new
+meld-rs strings are to be handed to translators. CI validates the workflow on a
+temporary copy.
+
+Alternatively, a separate catalog domain could hold meld-rs-only strings and be
+added to the runtime lookup as a fallback behind the Meld domain.
 
 ## Desktop entry
 

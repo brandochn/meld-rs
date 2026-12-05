@@ -1,0 +1,129 @@
+# Sources of user-visible strings that reach `tr!` through a variable.
+#
+# The extractor parses `src/**/*.rs` and collects every `tr!("literal")`.
+# This file declares the remaining fixed strings that are passed as variables
+# to helpers or stored in arrays/enums. It is validated on every run: stale
+# entries, missing arrays and missing wrappers make the tool fail.
+
+# Root-level keys must appear before any `[[table]]`, otherwise TOML parses
+# them as fields of the last table.
+
+# Lowercase ids that would otherwise pass the array filter.
+exclude = ["modification time"]
+
+# `tr!` call sites whose argument is intentionally dynamic (filenames, enum
+# values already covered by `extra`, helper parameters covered by `wrappers`).
+allow_dynamic = [
+    "src/window.rs",
+    "src/diff/dirdiff.rs",
+    "src/ui/dir_view.rs",
+    "src/ui/merge_view.rs",
+    "src/ui/tab_manager.rs",
+    "src/ui/vc_view.rs",
+    "src/ui/preferences/mod.rs",
+    "src/ui/preferences/column_list.rs",
+]
+
+[[wrappers]]
+name = "switch_row"
+args = [0, 1]
+
+[[wrappers]]
+name = "combo_row"
+args = [0, 1]
+options_arg = 2
+
+[[wrappers]]
+name = "expander_row"
+args = [0, 1]
+
+[[wrappers]]
+name = "create_closeable_tab_label"
+args = [0]
+
+[[arrays]]
+file = "src/window.rs"
+name = "groups"
+
+[[arrays]]
+file = "src/diff/dirdiff.rs"
+name = "columns"
+
+[[arrays]]
+file = "src/ui/dir_view.rs"
+name = "columns"
+
+[[arrays]]
+file = "src/ui/merge_view.rs"
+name = "labels"
+
+[[arrays]]
+file = "src/ui/preferences/column_list.rs"
+name = "AVAILABLE_COLUMNS"
+
+# Labels returned by VcFileStatus::as_str (src/vc/mod.rs).
+[[extra]]
+value = "Unmodified"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Modified"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Staged"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Untracked"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Missing"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Conflicted"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Deleted"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Renamed"
+source = "src/vc/mod.rs"
+
+[[extra]]
+value = "Unknown"
+source = "src/vc/mod.rs"
+
+# Inline column names in the VCS view (src/ui/vc_view.rs).
+[[extra]]
+value = "File"
+source = "src/ui/vc_view.rs"
+
+[[extra]]
+value = "Status"
+source = "src/ui/vc_view.rs"
+
+[[extra]]
+value = "VCS"
+source = "src/ui/vc_view.rs"
+
+# Inline labels of the "Copy chunks" popover (src/window.rs).
+[[extra]]
+value = "Copy change above the left chunk"
+source = "src/window.rs"
+
+[[extra]]
+value = "Copy change below the left chunk"
+source = "src/window.rs"
+
+[[extra]]
+value = "Copy change above the right chunk"
+source = "src/window.rs"
+
+[[extra]]
+value = "Copy change below the right chunk"
+source = "src/window.rs"

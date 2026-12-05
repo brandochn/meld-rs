@@ -1,0 +1,11 @@
+[package]
+name = "extract-msgids"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

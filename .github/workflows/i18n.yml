@@ -1,0 +1,66 @@
+name: i18n
+
+# Validates the POT extraction and the non-destructive catalog update workflow.
+# The vendored catalogs are not modified by this job; `update-po.sh --check`
+# operates on a temporary copy.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "po/**"
+      - "tools/**"
+      - "scripts/update-po.sh"
+      - ".github/workflows/i18n.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate POT and catalogs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install gettext
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gettext
+
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+
+      - name: Show tool versions
+        run: |
+          cargo --version
+          msgfmt --version | head -1
+
+      - name: Format extractor
+        run: cargo fmt --manifest-path tools/extract-msgids/Cargo.toml --check
+
+      - name: Lint extractor
+        run: cargo clippy --manifest-path tools/extract-msgids/Cargo.toml -- -D warnings
+
+      - name: Test extractor
+        run: cargo test --manifest-path tools/extract-msgids/Cargo.toml
+
+      - name: Check POT is reproducible
+        run: >-
+          SOURCE_DATE_EPOCH=0 cargo run --quiet
+          --manifest-path tools/extract-msgids/Cargo.toml -- --check
+
+      - name: Check catalogs
+        run: ls po/*.po | xargs -n1 msgfmt --check -o /dev/null
+
+      - name: Check update workflow (dry-run)
+        run: ./scripts/update-po.sh --check
+
+      - name: Run i18n tests
+        run: cargo test --no-default-features --test i18n_verification
