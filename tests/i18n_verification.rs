@@ -537,3 +537,94 @@ fn no_comparisons_on_translated_strings() {
         offenders.join("\n")
     );
 }
+
+/// Every meld-rs-only msgid must be present in the generated POT.
+#[test]
+fn pot_contains_meld_rs_only_strings() {
+    let pot = std::fs::read_to_string(manifest_path("po/meld-rs.pot"))
+        .expect("read po/meld-rs.pot (run tools/extract-msgids)");
+    let canaries = std::fs::read_to_string(manifest_path("tests/fixtures/meld-rs-only.msgids"))
+        .expect("read tests/fixtures/meld-rs-only.msgids");
+
+    let mut missing = Vec::new();
+    for line in canaries
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !pot.contains(line) {
+            missing.push(line.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "meld-rs-only msgids missing from po/meld-rs.pot:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// The fixed strings declared in the extractor config must reach the POT.
+#[test]
+fn pot_contains_configured_dynamic_strings() {
+    let pot = std::fs::read_to_string(manifest_path("po/meld-rs.pot"))
+        .expect("read po/meld-rs.pot (run tools/extract-msgids)");
+    let config = std::fs::read_to_string(manifest_path("tools/extract-msgids/config.toml"))
+        .expect("read tools/extract-msgids/config.toml");
+
+    let mut checked = 0usize;
+    let mut missing = Vec::new();
+    for line in config.lines().map(str::trim) {
+        let Some(value) = line.strip_prefix("value = \"") else {
+            continue;
+        };
+        let Some(value) = value.strip_suffix('"') else {
+            continue;
+        };
+        checked += 1;
+        let needle = format!("msgid \"{value}\"");
+        if !pot.contains(&needle) {
+            missing.push(value.to_string());
+        }
+    }
+
+    assert!(checked > 0, "no configured msgids found in config.toml");
+    assert!(
+        missing.is_empty(),
+        "configured msgids missing from po/meld-rs.pot:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// Every configured extra must still exist as a literal in its source file.
+#[test]
+fn config_entries_exist_in_sources() {
+    let config = std::fs::read_to_string(manifest_path("tools/extract-msgids/config.toml"))
+        .expect("read tools/extract-msgids/config.toml");
+
+    let mut value: Option<String> = None;
+    let mut pairs = Vec::new();
+    for line in config.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("value = \"") {
+            if let Some(rest) = rest.strip_suffix('"') {
+                value = Some(rest.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("source = \"") {
+            if let Some(rest) = rest.strip_suffix('"') {
+                if let Some(value) = value.take() {
+                    pairs.push((value, rest.to_string()));
+                }
+            }
+        }
+    }
+
+    assert!(!pairs.is_empty(), "no configured extra msgids found");
+    for (value, source) in pairs {
+        let text = std::fs::read_to_string(manifest_path(&source))
+            .unwrap_or_else(|_| panic!("read {source}"));
+        let needle = format!("\"{value}\"");
+        assert!(
+            text.contains(&needle),
+            "configured msgid {value:?} no longer appears as a literal in {source}"
+        );
+    }
+}
