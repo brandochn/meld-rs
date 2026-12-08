@@ -133,7 +133,7 @@ msgstr ""
 msgid "Code Overview"
 msgstr ""
 
-#: src/diff/dirdiff.rs:93
+#: src/diff/dirdiff.rs:74
 msgid "Collapse All"
 msgstr ""
 
@@ -165,7 +165,7 @@ msgstr ""
 msgid "Common Actions"
 msgstr ""
 
-#: src/diff/dirdiff.rs:90
+#: src/diff/dirdiff.rs:71
 msgid "Compare"
 msgstr ""
 
@@ -261,7 +261,7 @@ msgstr ""
 msgid "Deleted"
 msgstr ""
 
-#: src/window.rs:1743
+#: src/window.rs:1774
 msgid "Directory Comparison"
 msgstr ""
 
@@ -309,7 +309,7 @@ msgstr ""
 msgid "Error: {error}"
 msgstr ""
 
-#: src/diff/dirdiff.rs:92
+#: src/diff/dirdiff.rs:73
 msgid "Expand All"
 msgstr ""
 
@@ -321,7 +321,7 @@ msgstr ""
 msgid "File"
 msgstr ""
 
-#: src/window.rs:765 src/window.rs:1761
+#: src/window.rs:765 src/window.rs:1792
 msgid "File Comparison"
 msgstr ""
 
@@ -397,11 +397,11 @@ msgstr ""
 msgid "Format as Patch"
 msgstr ""
 
-#: src/window.rs:2302
+#: src/window.rs:2334
 msgid "Format as _Patch…"
 msgstr ""
 
-#: src/window.rs:339 src/window.rs:2270
+#: src/window.rs:339 src/window.rs:2302
 msgid "Fullscreen"
 msgstr ""
 
@@ -497,7 +497,7 @@ msgstr ""
 msgid "Invalid pane index"
 msgstr ""
 
-#: src/window.rs:2312
+#: src/window.rs:2344
 msgid "Keyboard Shortcuts"
 msgstr ""
 
@@ -529,7 +529,7 @@ msgstr ""
 msgid "Local, merge, remote"
 msgstr ""
 
-#: src/window.rs:2276
+#: src/window.rs:2308
 msgid "Lock Scrolling"
 msgstr ""
 
@@ -557,15 +557,15 @@ msgstr ""
 msgid "Menu"
 msgstr ""
 
-#: src/window.rs:2291
+#: src/window.rs:2323
 msgid "Merge All from _Left"
 msgstr ""
 
-#: src/window.rs:2295
+#: src/window.rs:2327
 msgid "Merge All from _Right"
 msgstr ""
 
-#: src/window.rs:2298
+#: src/window.rs:2330
 msgid "Merge _All"
 msgstr ""
 
@@ -573,7 +573,7 @@ msgstr ""
 msgid "Merged"
 msgstr ""
 
-#: src/diff/dirdiff.rs:96 src/ui/vc_view.rs:383 src/vc/mod.rs:93
+#: src/diff/dirdiff.rs:77 src/ui/vc_view.rs:383 src/vc/mod.rs:93
 msgid "Missing"
 msgstr ""
 
@@ -585,7 +585,7 @@ msgstr ""
 msgid "Modification time (ISO)"
 msgstr ""
 
-#: src/diff/dirdiff.rs:95 src/diff/dirdiff.rs:142 src/ui/dir_view.rs:31 src/ui/vc_view.rs:380 src/vc/mod.rs:90
+#: src/diff/dirdiff.rs:76 src/diff/dirdiff.rs:162 src/ui/dir_view.rs:31 src/ui/vc_view.rs:380 src/vc/mod.rs:90
 msgid "Modified"
 msgstr ""
 
@@ -621,7 +621,7 @@ msgstr ""
 msgid "Move tab right"
 msgstr ""
 
-#: src/diff/dirdiff.rs:142 src/ui/dir_view.rs:31 src/ui/preferences/filter_list.rs:242
+#: src/diff/dirdiff.rs:162 src/ui/dir_view.rs:31 src/ui/preferences/filter_list.rs:242
 msgid "Name"
 msgstr ""
 
@@ -629,7 +629,7 @@ msgstr ""
 msgid "Never"
 msgstr ""
 
-#: src/diff/dirdiff.rs:94
+#: src/diff/dirdiff.rs:75
 msgid "New"
 msgstr ""
 
@@ -685,7 +685,7 @@ msgstr ""
 msgid "Order when Merging Files"
 msgstr ""
 
-#: src/window.rs:2271
+#: src/window.rs:2303
 msgid "Overview Map"
 msgstr ""
 
@@ -745,11 +745,11 @@ msgstr ""
 msgid "Redo"
 msgstr ""
 
-#: src/diff/dirdiff.rs:91 src/ui/vc_view.rs:42
+#: src/diff/dirdiff.rs:72 src/ui/vc_view.rs:42
 msgid "Refresh"
 msgstr ""
 
-#: src/window.rs:2258
+#: src/window.rs:2290
 msgid "Refresh Comparison"
 msgstr ""
 
@@ -805,7 +805,7 @@ msgstr ""
 msgid "Revert"
 msgstr ""
 
-#: src/window.rs:2252
+#: src/window.rs:2284
 msgid "Revert Files…"
 msgstr ""
 
@@ -821,7 +821,11 @@ msgstr ""
 msgid "Revert working copy to original state"
 msgstr ""
 
-#: src/window.rs:2251
+#: src/diff/dirdiff.rs:78
+msgid "Same"
+msgstr ""
+
+#: src/window.rs:2283
 msgid "Save A_ll"
 msgstr ""
 
@@ -829,7 +833,7 @@ msgstr ""
 msgid "Save Anyway"
 msgstr ""
 
-#: src/window.rs:2250
+#: src/window.rs:2282
 msgid "Save As…"
 msgstr ""
 
@@ -941,10 +945,6 @@ msgstr ""
 msgid "Show help"
 msgstr ""
 
-#: src/diff/dirdiff.rs:97
-msgid "Show identical"
-msgstr ""
-
 #: src/ui/statusbar.rs:142
 msgid "Show line numbers"
 msgstr ""
@@ -973,7 +973,7 @@ msgstr ""
 msgid "Show whitespace"
 msgstr ""
 
-#: src/diff/dirdiff.rs:142 src/ui/dir_view.rs:31 src/ui/preferences/column_list.rs:24
+#: src/diff/dirdiff.rs:162 src/ui/dir_view.rs:31 src/ui/preferences/column_list.rs:24
 msgid "Size"
 msgstr ""
 
@@ -1005,7 +1005,7 @@ msgstr ""
 msgid "Start with an empty window"
 msgstr ""
 
-#: src/diff/dirdiff.rs:142 src/ui/dir_view.rs:31
+#: src/diff/dirdiff.rs:162 src/ui/dir_view.rs:31
 msgid "State"
 msgstr ""
 
@@ -1017,7 +1017,7 @@ msgstr ""
 msgid "Stop the current action"
 msgstr ""
 
-#: src/window.rs:2280
+#: src/window.rs:2312
 msgid "Swap Left and Right Panes"
 msgstr ""
 
@@ -1129,11 +1129,11 @@ msgstr ""
 msgid "Version Comparisons"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:532 src/window.rs:794 src/window.rs:2077
+#: src/ui/preferences/mod.rs:532 src/window.rs:794 src/window.rs:2109
 msgid "Version Control"
 msgstr ""
 
-#: src/window.rs:2273
+#: src/window.rs:2305
 msgid "Version Control Console"
 msgstr ""
 
@@ -1193,7 +1193,7 @@ msgstr ""
 msgid "_Cancel"
 msgstr ""
 
-#: src/window.rs:2306
+#: src/window.rs:2338
 msgid "_Comparison"
 msgstr ""
 
@@ -1201,11 +1201,11 @@ msgstr ""
 msgid "_Discard"
 msgstr ""
 
-#: src/window.rs:2263
+#: src/window.rs:2295
 msgid "_Find…"
 msgstr ""
 
-#: src/window.rs:2315
+#: src/window.rs:2347
 msgid "_Help"
 msgstr ""
 
@@ -1213,11 +1213,11 @@ msgstr ""
 msgid "_Open"
 msgstr ""
 
-#: src/window.rs:2253
+#: src/window.rs:2285
 msgid "_Open Externally"
 msgstr ""
 
-#: src/window.rs:2310
+#: src/window.rs:2342
 msgid "_Preferences"
 msgstr ""
 
@@ -1225,7 +1225,7 @@ msgstr ""
 msgid "_Remove"
 msgstr ""
 
-#: src/window.rs:2264
+#: src/window.rs:2296
 msgid "_Replace…"
 msgstr ""
 
@@ -1237,11 +1237,11 @@ msgstr ""
 msgid "_Select"
 msgstr ""
 
-#: src/window.rs:2288
+#: src/window.rs:2320
 msgid "_Stop"
 msgstr ""
 
-#: src/window.rs:2284
+#: src/window.rs:2316
 msgid "_View"
 msgstr ""
 
@@ -1257,7 +1257,7 @@ msgstr ""
 msgid "{count} replaced"
 msgstr ""
 
-#: src/window.rs:1830
+#: src/window.rs:1861
 msgid "{} (working, repository)"
 msgstr ""
 
