@@ -1723,6 +1723,36 @@ fn open_dropped_files(
     true
 }
 
+/// Wire a `DirDiff` row activation to open a file comparison in a new tab.
+///
+/// All GTK handles and the `pages` registry are captured weakly: `pages` owns
+/// the `Rc<DirDiff>`, so a strong capture here would form a reference cycle and
+/// leak the tab after it is closed.
+fn attach_dir_open_callback(
+    dirdiff: &DirDiff,
+    notebook: &gtk::Notebook,
+    pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
+    settings: &MeldSettings,
+    window: &gtk::ApplicationWindow,
+) {
+    let notebook = notebook.downgrade();
+    let window = window.downgrade();
+    let pages = Rc::downgrade(pages);
+    let settings = settings.clone();
+    dirdiff.set_open_diff_callback(move |paths: Vec<PathBuf>| {
+        let (Some(notebook), Some(window), Some(pages)) =
+            (notebook.upgrade(), window.upgrade(), pages.upgrade())
+        else {
+            return;
+        };
+        let req = DiffRequest {
+            diff_type: DiffType::File,
+            paths: paths.into_iter().map(Some).collect(),
+        };
+        handle_diff_request(&notebook, &pages, &req, false, false, &settings, &window);
+    });
+}
+
 fn open_comparison_in_notebook(
     notebook: &gtk::Notebook,
     pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
@@ -1735,6 +1765,7 @@ fn open_comparison_in_notebook(
     if is_directory_comparison(gfiles) {
         let num_panes = gfiles.len().max(2);
         let dirdiff = DirDiff::new(num_panes);
+        attach_dir_open_callback(&dirdiff, notebook, pages, settings, window);
         dirdiff.set_folders(gfiles);
         dirdiff.set_locations();
         if auto_compare {
@@ -2038,6 +2069,7 @@ fn handle_diff_request(
                 gfiles.len().max(2)
             };
             let dd = DirDiff::new(num_panes);
+            attach_dir_open_callback(&dd, notebook, pages, settings, window);
             if !gfiles.is_empty() {
                 dd.set_folders(&gfiles);
                 dd.set_locations();

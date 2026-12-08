@@ -28,6 +28,7 @@
 use libadwaita as adw;
 use sourceview5 as gsv;
 
+use crate::diff::dir_state::DirDiffState;
 use crate::diff::engine::DiffOp;
 use crate::utils::color::{alpha_tint, rgb_to_hex};
 
@@ -215,6 +216,22 @@ pub fn conflict_fill_hex() -> &'static str {
         "#7a2a28"
     } else {
         "#ffa5a3"
+    }
+}
+
+/// Foreground colour for a directory-comparison row state.
+///
+/// `None` means "use the theme's default text colour" (identical/filtered
+/// rows). The values are chosen for contrast as text, unlike the chunk
+/// fill/line colours which are meant for backgrounds/outlines.
+pub fn dir_state_hex(state: DirDiffState) -> Option<&'static str> {
+    match state {
+        DirDiffState::New => Some(if is_dark() { "#7bd88f" } else { "#1b7f3b" }),
+        DirDiffState::Modified => Some(if is_dark() { "#7fb8ff" } else { "#1565c0" }),
+        DirDiffState::Missing | DirDiffState::Error => {
+            Some(if is_dark() { "#ff8a80" } else { "#c62828" })
+        }
+        DirDiffState::Same | DirDiffState::Filtered => None,
     }
 }
 

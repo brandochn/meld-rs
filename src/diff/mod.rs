@@ -28,6 +28,9 @@ pub mod inline_cache;
 /// File-level comparison logic (stat, shallow comparison, content comparison).
 pub mod file_compare;
 
+/// Pure directory-comparison data model and predicates (no GTK).
+pub mod dir_state;
+
 #[cfg(test)]
 mod fuzz_tests;
 

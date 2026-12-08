@@ -25,39 +25,18 @@ use crate::tr;
 use crate::ui::style;
 use crate::window::MeldPage;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DirDiffState {
-    Same,
-    New,
-    Modified,
-    Missing,
-    Error,
-    Filtered,
-}
+use crate::diff::dir_state::{has_changes, should_show, side_meta, toggle_filter_state};
+pub use crate::diff::dir_state::{DirDiffEntry, DirDiffState, PaneSide};
 
-impl DirDiffState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Same => "Same",
-            Self::New => "New",
-            Self::Modified => "Modified",
-            Self::Missing => "Missing",
-            Self::Error => "Error",
-            Self::Filtered => "Filtered",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DirDiffEntry {
-    pub name: String,
-    pub state: DirDiffState,
-    pub size_a: u64,
-    pub size_b: u64,
-    pub modified_a: u64,
-    pub modified_b: u64,
-    pub is_dir: bool,
-    pub children: Vec<DirDiffEntry>,
+/// Attach the state colour attributes to a tree column.
+///
+/// `GtkTreeViewColumn::add_attribute` is deprecated since GTK 4.10 along with
+/// the rest of the `TreeView` API, so keep the allowance local to these two
+/// calls instead of adding more crate-wide deprecation noise.
+#[allow(deprecated)]
+fn add_state_color_attributes(column: &gtk::TreeViewColumn, renderer: &gtk::CellRendererText) {
+    column.add_attribute(renderer, "foreground", 5);
+    column.add_attribute(renderer, "foreground-set", 6);
 }
 
 /// Full directory comparison with multi-pane layout.
@@ -76,6 +55,8 @@ pub struct DirDiff {
     cache: std::sync::Arc<DirDiffCache>,
     /// Options controlling how file contents are compared.
     compare_options: FileCompareOptions,
+    /// Callback invoked with the file paths to compare when a row is activated.
+    on_open_diff: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
 }
 
 impl DirDiff {
@@ -94,7 +75,7 @@ impl DirDiff {
         let new_cb = gtk::CheckButton::with_label(&tr!("New"));
         let modified_cb = gtk::CheckButton::with_label(&tr!("Modified"));
         let missing_cb = gtk::CheckButton::with_label(&tr!("Missing"));
-        let identical_cb = gtk::CheckButton::with_label(&tr!("Show identical"));
+        let identical_cb = gtk::CheckButton::with_label(&tr!("Same"));
         new_cb.set_active(true);
         modified_cb.set_active(true);
         missing_cb.set_active(true);
@@ -114,18 +95,24 @@ impl DirDiff {
         let panes_hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes_hbox.set_vexpand(true);
 
-        let column_types: [glib::Type; 5] = [
-            String::static_type(),
-            String::static_type(),
-            String::static_type(),
-            String::static_type(),
-            bool::static_type(),
+        let column_types: [glib::Type; 8] = [
+            String::static_type(), // 0: name
+            String::static_type(), // 1: state
+            String::static_type(), // 2: size
+            String::static_type(), // 3: modified
+            bool::static_type(),   // 4: is_dir
+            String::static_type(), // 5: foreground colour
+            bool::static_type(),   // 6: foreground-set
+            bool::static_type(),   // 7: expand directory with changes
         ];
 
         let tree_views: Rc<RefCell<Vec<gtk::TreeView>>> =
             Rc::new(RefCell::new(Vec::with_capacity(2)));
         let tree_stores: Rc<RefCell<Vec<gtk::TreeStore>>> =
             Rc::new(RefCell::new(Vec::with_capacity(2)));
+        let folders: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+        let open_diff_cb: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>> =
+            Rc::new(RefCell::new(None));
 
         for _i in 0..2 {
             let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -139,6 +126,39 @@ impl DirDiff {
             tree_view.set_headers_visible(true);
             tree_view.set_enable_search(true);
 
+            let cb_weak = Rc::downgrade(&open_diff_cb);
+            let folders_row = Rc::clone(&folders);
+            tree_view.connect_row_activated(move |tv, _path, _col| {
+                let Some(rel) = selected_rel_path(tv) else {
+                    return;
+                };
+                let cb = match cb_weak.upgrade() {
+                    Some(cb) => cb,
+                    None => return,
+                };
+                let guard = cb.borrow();
+                let Some(handler) = guard.as_ref() else {
+                    return;
+                };
+
+                // Resolve the same relative path on both panes; keep only
+                // regular files (directories are ignored). The folder borrow
+                // is released before the callback opens another tab.
+                let paths: Vec<PathBuf> = {
+                    let folders = folders_row.borrow();
+                    folders
+                        .iter()
+                        .take(2)
+                        .map(|root| root.join(&rel))
+                        .filter(|candidate| candidate.is_file())
+                        .collect()
+                };
+                if paths.is_empty() {
+                    return;
+                }
+                handler(paths);
+            });
+
             let columns = ["Name", "State", "Size", "Modified"];
             for (i, col_name) in columns.iter().enumerate() {
                 let renderer = gtk::CellRendererText::new();
@@ -146,6 +166,10 @@ impl DirDiff {
                 column.set_title(&tr!(*col_name));
                 column.pack_start(&renderer, true);
                 column.add_attribute(&renderer, "text", i as i32);
+                if i <= 1 {
+                    // Colour the name and state cells by entry state.
+                    add_state_color_attributes(&column, &renderer);
+                }
                 column.set_resizable(true);
                 column.set_min_width(80);
                 tree_view.append_column(&column);
@@ -199,27 +223,44 @@ impl DirDiff {
         let sf_rf = Rc::clone(&state_filter);
         let si_rf = Rc::clone(&show_identical);
         refresh_btn.connect_clicked(move |_| {
-            for tv in tv_rf.borrow().iter() {
-                repopulate_tree(tv, &e_rf.borrow(), &sf_rf.borrow(), *si_rf.borrow());
-            }
+            repopulate_all(&tv_rf, &e_rf, &sf_rf, &si_rf);
         });
 
         // Filter toggles
-        let tv_ref2 = Rc::clone(&tree_views);
-        let stores_new2 = Rc::clone(&tree_stores);
-        let e_new2 = Rc::clone(&entries);
-        let sf_new2 = Rc::clone(&state_filter);
-        let si_new2 = Rc::clone(&show_identical);
+        let tv_new = Rc::clone(&tree_views);
+        let e_new = Rc::clone(&entries);
+        let sf_new = Rc::clone(&state_filter);
+        let si_new = Rc::clone(&show_identical);
         new_cb.connect_toggled(move |cb| {
-            toggle_filter_state(&sf_new2, DirDiffState::New, cb.is_active());
-            for (tv, store) in tv_ref2.borrow().iter().zip(stores_new2.borrow().iter()) {
-                repopulate_tree_with_store(
-                    store,
-                    &e_new2.borrow(),
-                    &sf_new2.borrow(),
-                    *si_new2.borrow(),
-                );
-            }
+            toggle_filter_state(&sf_new, DirDiffState::New, cb.is_active());
+            repopulate_all(&tv_new, &e_new, &sf_new, &si_new);
+        });
+
+        let tv_mod = Rc::clone(&tree_views);
+        let e_mod = Rc::clone(&entries);
+        let sf_mod = Rc::clone(&state_filter);
+        let si_mod = Rc::clone(&show_identical);
+        modified_cb.connect_toggled(move |cb| {
+            toggle_filter_state(&sf_mod, DirDiffState::Modified, cb.is_active());
+            repopulate_all(&tv_mod, &e_mod, &sf_mod, &si_mod);
+        });
+
+        let tv_miss = Rc::clone(&tree_views);
+        let e_miss = Rc::clone(&entries);
+        let sf_miss = Rc::clone(&state_filter);
+        let si_miss = Rc::clone(&show_identical);
+        missing_cb.connect_toggled(move |cb| {
+            toggle_filter_state(&sf_miss, DirDiffState::Missing, cb.is_active());
+            repopulate_all(&tv_miss, &e_miss, &sf_miss, &si_miss);
+        });
+
+        let tv_ident = Rc::clone(&tree_views);
+        let e_ident = Rc::clone(&entries);
+        let sf_ident = Rc::clone(&state_filter);
+        let si_ident = Rc::clone(&show_identical);
+        identical_cb.connect_toggled(move |cb| {
+            *si_ident.borrow_mut() = cb.is_active();
+            repopulate_all(&tv_ident, &e_ident, &sf_ident, &si_ident);
         });
 
         // Collect TreeView/Store from Rc before moving into Self
@@ -231,7 +272,7 @@ impl DirDiff {
             tree_views: collected_views,
             tree_stores: collected_stores,
             overview_map,
-            folders: Rc::new(RefCell::new(Vec::new())),
+            folders,
             entries,
             state_filter,
             show_identical,
@@ -239,6 +280,7 @@ impl DirDiff {
             scan_source: Rc::new(RefCell::new(None)),
             cache: std::sync::Arc::new(DirDiffCache::new()),
             compare_options: FileCompareOptions::default(),
+            on_open_diff: open_diff_cb,
         }
     }
 
@@ -250,6 +292,13 @@ impl DirDiff {
                 folders.push(path.to_path_buf());
             }
         }
+    }
+
+    /// Set the callback invoked when a file row is activated (double-click or
+    /// Enter). It receives the path of the same relative file on each side,
+    /// keeping only the sides where a regular file exists.
+    pub fn set_open_diff_callback<F: Fn(Vec<PathBuf>) + 'static>(&self, f: F) {
+        *self.on_open_diff.borrow_mut() = Some(Box::new(f));
     }
 
     pub fn set_locations(&self) {
@@ -298,9 +347,10 @@ impl DirDiff {
             glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
                 Ok(result) => {
                     *entries_ref.borrow_mut() = result;
-                    for tv in &tree_views {
+                    for (i, tv) in tree_views.iter().enumerate() {
                         repopulate_tree(
                             tv,
+                            PaneSide::from_index(i),
                             &entries_ref.borrow(),
                             &state_filter.borrow(),
                             *show_identical.borrow(),
@@ -335,6 +385,18 @@ impl MeldPage for DirDiff {
     fn close(&self) -> gtk::ResponseType {
         self.cancel_scan();
         gtk::ResponseType::Ok
+    }
+    fn apply_settings(&self, settings: &MeldSettings) {
+        self.overview_map.set_visible(settings.show_overview_map);
+        for (i, tv) in self.tree_views.iter().enumerate() {
+            repopulate_tree(
+                tv,
+                PaneSide::from_index(i),
+                &self.entries.borrow(),
+                &self.state_filter.borrow(),
+                *self.show_identical.borrow(),
+            );
+        }
     }
     fn show_filters(&self) -> (bool, bool, bool) {
         (false, true, false)
@@ -551,8 +613,46 @@ fn extract_ts(meta: Option<&std::fs::Metadata>) -> u64 {
         .unwrap_or(0)
 }
 
+/// Format an epoch-seconds timestamp as a local ISO 8601 date/time.
+///
+/// Returns an empty string for the "missing metadata" sentinel (`0`) or when
+/// the timestamp cannot be represented.
+fn format_mtime(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let Ok(secs) = i64::try_from(secs) else {
+        return String::new();
+    };
+    match glib::DateTime::from_unix_local(secs) {
+        Ok(dt) => dt
+            .format("%Y-%m-%d %H:%M")
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+fn repopulate_all(
+    tree_views: &Rc<RefCell<Vec<gtk::TreeView>>>,
+    entries: &Rc<RefCell<Vec<DirDiffEntry>>>,
+    filter: &Rc<RefCell<HashSet<DirDiffState>>>,
+    show_identical: &Rc<RefCell<bool>>,
+) {
+    for (i, tv) in tree_views.borrow().iter().enumerate() {
+        repopulate_tree(
+            tv,
+            PaneSide::from_index(i),
+            &entries.borrow(),
+            &filter.borrow(),
+            *show_identical.borrow(),
+        );
+    }
+}
+
 fn repopulate_tree(
     tv: &gtk::TreeView,
+    side: PaneSide,
     entries: &[DirDiffEntry],
     filter: &HashSet<DirDiffState>,
     show_identical: bool,
@@ -562,52 +662,74 @@ fn repopulate_tree(
         return;
     };
     store.clear();
-    populate_level(&store, None, entries, filter, show_identical);
+    populate_level(&store, None, side, entries, filter, show_identical);
+    expand_changed_rows(tv, &store);
 }
 
-fn repopulate_tree_with_store(
-    store: &gtk::TreeStore,
-    entries: &[DirDiffEntry],
-    filter: &HashSet<DirDiffState>,
-    show_identical: bool,
-) {
-    store.clear();
-    populate_level(store, None, entries, filter, show_identical);
+/// Expand every directory whose subtree contains changes.
+#[allow(deprecated)]
+fn expand_changed_rows(tv: &gtk::TreeView, store: &gtk::TreeStore) {
+    let mut index = 0;
+    while let Some(iter) = store.iter_nth_child(None, index) {
+        expand_changed_row(tv, store, &iter);
+        index += 1;
+    }
+}
+
+#[allow(deprecated)]
+fn expand_changed_row(tv: &gtk::TreeView, store: &gtk::TreeStore, iter: &gtk::TreeIter) {
+    let expand = store.get_value(iter, 7).get::<bool>().unwrap_or(false);
+    if expand {
+        tv.expand_row(&store.path(iter), false);
+    }
+    let mut index = 0;
+    while let Some(child) = store.iter_nth_child(Some(iter), index) {
+        expand_changed_row(tv, store, &child);
+        index += 1;
+    }
 }
 
 fn populate_level(
     store: &gtk::TreeStore,
     parent: Option<&gtk::TreeIter>,
+    side: PaneSide,
     entries: &[DirDiffEntry],
     filter: &HashSet<DirDiffState>,
     show_identical: bool,
 ) {
     for entry in entries {
-        if !show_identical
-            && matches!(entry.state, DirDiffState::Same | DirDiffState::Filtered)
-            && entry.children.is_empty()
-        {
-            continue;
-        }
-        if !filter.contains(&entry.state) && !entry.is_dir {
+        if !should_show(
+            entry.state,
+            entry.is_dir,
+            !entry.children.is_empty(),
+            filter,
+            show_identical,
+        ) {
             continue;
         }
         let iter = store.append(parent);
-        populate_row(store, &iter, entry);
-        populate_level(store, Some(&iter), &entry.children, filter, show_identical);
+        populate_row(store, &iter, entry, side);
+        populate_level(
+            store,
+            Some(&iter),
+            side,
+            &entry.children,
+            filter,
+            show_identical,
+        );
     }
 }
 
-fn populate_row(store: &gtk::TreeStore, iter: &gtk::TreeIter, entry: &DirDiffEntry) {
-    let size_str = if entry.is_dir {
-        String::new()
-    } else {
-        format!("{} / {}", entry.size_a, entry.size_b)
-    };
-    let mod_str = if entry.is_dir {
-        String::new()
-    } else {
-        format!("{} / {}", entry.modified_a, entry.modified_b)
+#[allow(deprecated)]
+fn populate_row(
+    store: &gtk::TreeStore,
+    iter: &gtk::TreeIter,
+    entry: &DirDiffEntry,
+    side: PaneSide,
+) {
+    let (size_str, mod_str) = match side_meta(entry, side) {
+        Some((size, mtime)) => (size.to_string(), format_mtime(mtime)),
+        None => (String::new(), String::new()),
     };
     let display = if entry.is_dir {
         format!("{}/", entry.name)
@@ -619,15 +741,14 @@ fn populate_row(store: &gtk::TreeStore, iter: &gtk::TreeIter, entry: &DirDiffEnt
     store.set_value(iter, 2, &size_str.to_value());
     store.set_value(iter, 3, &mod_str.to_value());
     store.set_value(iter, 4, &entry.is_dir.to_value());
-}
-
-fn toggle_filter_state(filter: &RefCell<HashSet<DirDiffState>>, state: DirDiffState, active: bool) {
-    let mut f = filter.borrow_mut();
-    if active {
-        f.insert(state);
-    } else {
-        f.remove(&state);
-    }
+    let (color, color_set) = match style::dir_state_hex(entry.state) {
+        Some(hex) => (hex.to_string(), true),
+        None => (String::new(), false),
+    };
+    store.set_value(iter, 5, &color.to_value());
+    store.set_value(iter, 6, &color_set.to_value());
+    let expand = entry.is_dir && has_changes(entry);
+    store.set_value(iter, 7, &expand.to_value());
 }
 
 /// Reconstruct the relative path of the selected tree row by walking from the
@@ -786,4 +907,19 @@ fn build_dir_overview_map(
     area.add_controller(motion);
 
     area
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::format_mtime;
+
+    #[test]
+    fn zero_timestamp_is_blank() {
+        assert_eq!(format_mtime(0), "");
+    }
+
+    #[test]
+    fn known_timestamp_is_non_empty() {
+        assert!(!format_mtime(1_700_000_000).is_empty());
+    }
 }
