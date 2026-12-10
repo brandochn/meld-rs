@@ -5,7 +5,16 @@
 //! [`crate::diff::dirdiff`] (behind the `gui` feature).
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+
+use regex::bytes::Regex;
+
+use crate::config::settings::{FilterEntry, MeldSettings};
+use crate::diff::file_compare::{DirDiffCache, FileCompareOptions, FileCompareResult};
+use crate::utils::text_filter::glob_to_regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DirDiffState {
@@ -26,6 +35,19 @@ impl DirDiffState {
             Self::Missing => "Missing",
             Self::Error => "Error",
             Self::Filtered => "Filtered",
+        }
+    }
+
+    /// Map a [`FileCompareResult`] to a directory-comparison state.
+    ///
+    /// `DodgySame`/`DodgyDifferent` come from shallow comparison and are
+    /// displayed as `Same`/`Modified`, matching Meld's `_update_item_state`.
+    pub fn from_compare_result(result: FileCompareResult) -> Self {
+        match result {
+            FileCompareResult::Same | FileCompareResult::DodgySame => Self::Same,
+            FileCompareResult::SameFiltered => Self::Filtered,
+            FileCompareResult::FileError => Self::Error,
+            FileCompareResult::Different | FileCompareResult::DodgyDifferent => Self::Modified,
         }
     }
 }
@@ -89,6 +111,12 @@ pub fn side_meta(entry: &DirDiffEntry, side: PaneSide) -> Option<(u64, u64)> {
     }
 }
 
+/// Whether a file row should be struck through on `side` because the file does
+/// not exist there. Directories are never struck.
+pub fn should_strikethrough(entry: &DirDiffEntry, side: PaneSide) -> bool {
+    !entry.is_dir && side_meta(entry, side).is_none()
+}
+
 /// Whether a row should be visible under the current filters.
 ///
 /// Identical entries are controlled exclusively by `show_identical`: when it is
@@ -109,6 +137,12 @@ pub fn should_show(
         }
         return is_dir && has_children;
     }
+    if state == DirDiffState::Error {
+        // Upstream treats FileError as Modified for filtering purposes.
+        return is_dir
+            || filter.contains(&DirDiffState::Error)
+            || filter.contains(&DirDiffState::Modified);
+    }
     if !filter.contains(&state) && !is_dir {
         return false;
     }
@@ -127,6 +161,101 @@ pub fn has_changes(entry: &DirDiffEntry) -> bool {
     }
 }
 
+/// Visibility flags for one directory entry and its descendants.
+///
+/// Computed in a single post-order pass so populating a tree stays linear.
+#[derive(Debug, Clone)]
+pub struct EntryVisibility {
+    /// At least one descendant file row passes `should_show`.
+    pub has_visible_file: bool,
+    /// At least one visible descendant file row is a change (not Same/Filtered).
+    pub has_visible_change: bool,
+    /// Visibility flags for `DirDiffEntry::children`, in the same order.
+    pub children: Vec<EntryVisibility>,
+}
+
+/// Compute [`EntryVisibility`] for a slice of entries.
+pub fn compute_visibility(
+    entries: &[DirDiffEntry],
+    filter: &HashSet<DirDiffState>,
+    show_identical: bool,
+) -> Vec<EntryVisibility> {
+    entries
+        .iter()
+        .map(|entry| compute_entry_visibility(entry, filter, show_identical))
+        .collect()
+}
+
+fn compute_entry_visibility(
+    entry: &DirDiffEntry,
+    filter: &HashSet<DirDiffState>,
+    show_identical: bool,
+) -> EntryVisibility {
+    if entry.is_dir {
+        let children: Vec<EntryVisibility> = entry
+            .children
+            .iter()
+            .map(|child| compute_entry_visibility(child, filter, show_identical))
+            .collect();
+        let has_visible_file = children.iter().any(|child| child.has_visible_file);
+        let has_visible_change = children.iter().any(|child| child.has_visible_change);
+        EntryVisibility {
+            has_visible_file,
+            has_visible_change,
+            children,
+        }
+    } else {
+        let visible = should_show(entry.state, false, false, filter, show_identical);
+        EntryVisibility {
+            has_visible_file: visible,
+            has_visible_change: visible
+                && !matches!(entry.state, DirDiffState::Same | DirDiffState::Filtered),
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Whether `entry` has at least one descendant file row visible under the
+/// current filters. Directories do not count as visible leaves.
+pub fn has_visible_file(
+    entry: &DirDiffEntry,
+    filter: &HashSet<DirDiffState>,
+    show_identical: bool,
+) -> bool {
+    compute_entry_visibility(entry, filter, show_identical).has_visible_file
+}
+
+/// Whether `entry` has at least one visible descendant file row that is a
+/// change (not Same/Filtered).
+pub fn has_visible_change(
+    entry: &DirDiffEntry,
+    filter: &HashSet<DirDiffState>,
+    show_identical: bool,
+) -> bool {
+    compute_entry_visibility(entry, filter, show_identical).has_visible_change
+}
+
+/// Classify a pair of existing regular files.
+///
+/// Different sizes are only content-compared when text filters are active; this
+/// preserves the previous folder-comparison behaviour and avoids reading large
+/// files unnecessarily.
+pub fn classify_file_pair(
+    path_a: &Path,
+    path_b: &Path,
+    size_a: u64,
+    size_b: u64,
+    cache: &DirDiffCache,
+    options: &FileCompareOptions,
+) -> DirDiffState {
+    let text_filters_active =
+        options.apply_text_filters && !options.text_filter_patterns.is_empty();
+    if size_a != size_b && !text_filters_active {
+        return DirDiffState::Modified;
+    }
+    DirDiffState::from_compare_result(cache.files_same(path_a, path_b, options))
+}
+
 /// Add or remove a state from the filter set.
 pub fn toggle_filter_state(
     filter: &RefCell<HashSet<DirDiffState>>,
@@ -141,9 +270,120 @@ pub fn toggle_filter_state(
     }
 }
 
+/// Compiled filename filters applied while scanning a directory comparison.
+///
+/// Each enabled [`FilterEntry`] with `is_shell == true` is a space-separated
+/// list of shell globs; brace groups such as `*.{orig,bak}` are expanded before
+/// being translated by [`glob_to_regex`]. Entries with `is_shell == false` are
+/// compiled as raw regular expressions. Invalid or empty patterns are ignored
+/// rather than causing a panic.
+#[derive(Debug, Clone, Default)]
+pub struct FilenameFilters {
+    matchers: Vec<Regex>,
+}
+
+impl FilenameFilters {
+    /// Build a filter set from the enabled entries only.
+    pub fn from_entries(entries: &[FilterEntry]) -> Self {
+        let mut matchers = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.enabled) {
+            if entry.is_shell {
+                let expanded = expand_braces(&entry.pattern);
+                if let Some(re) = glob_to_regex(&expanded) {
+                    matchers.push(re);
+                }
+            } else if let Ok(re) = Regex::new(&entry.pattern) {
+                matchers.push(re);
+            }
+        }
+        Self { matchers }
+    }
+
+    /// Build a filter set from the user settings.
+    pub fn from_settings(settings: &MeldSettings) -> Self {
+        Self::from_entries(&settings.filename_filters)
+    }
+
+    /// Return `true` if `name` matches any enabled filter.
+    pub fn is_filtered(&self, name: &str) -> bool {
+        let bytes = name.as_bytes();
+        self.matchers.iter().any(|matcher| matcher.is_match(bytes))
+    }
+
+    /// Fingerprint of the compiled filters, used to detect changes.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for matcher in &self.matchers {
+            matcher.as_str().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+/// Expand shell brace groups (`{a,b}`) into space-separated alternatives.
+///
+/// Handles nested groups and several groups (their cartesian product). A
+/// pattern without a balanced group is returned unchanged, so `glob_to_regex`
+/// can treat any unmatched braces literally.
+fn expand_braces(pattern: &str) -> String {
+    let Some(open) = pattern.find('{') else {
+        return pattern.to_string();
+    };
+
+    // Locate the close brace that matches the first opening brace.
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, ch) in pattern[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return pattern.to_string();
+    };
+
+    let prefix = &pattern[..open];
+    let suffix = &pattern[close + 1..];
+    let inner = &pattern[open + 1..close];
+
+    // Split on commas that are not nested inside another brace group.
+    let mut alternatives = Vec::new();
+    let mut depth = 0usize;
+    let mut last = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                alternatives.push(&inner[last..idx]);
+                last = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    alternatives.push(&inner[last..]);
+
+    let expanded: Vec<String> = alternatives
+        .into_iter()
+        .map(|alt| expand_braces(&format!("{prefix}{alt}{suffix}")))
+        .collect();
+
+    expanded.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
     fn file(name: &str, state: DirDiffState) -> DirDiffEntry {
         DirDiffEntry {
@@ -173,6 +413,20 @@ mod tests {
 
     fn filter(states: &[DirDiffState]) -> HashSet<DirDiffState> {
         states.iter().copied().collect()
+    }
+
+    fn temp_file(test: &str, name: &str, content: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("meld_rs_dir_state_{test}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn set_mtime(path: &Path, secs: u64) {
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
     }
 
     #[test]
@@ -262,5 +516,260 @@ mod tests {
         assert!(cell.borrow().contains(&DirDiffState::Modified));
         toggle_filter_state(&cell, DirDiffState::Modified, false);
         assert!(!cell.borrow().contains(&DirDiffState::Modified));
+    }
+
+    #[test]
+    fn compare_results_map_to_states() {
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::Same),
+            DirDiffState::Same
+        );
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::SameFiltered),
+            DirDiffState::Filtered
+        );
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::DodgySame),
+            DirDiffState::Same
+        );
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::DodgyDifferent),
+            DirDiffState::Modified
+        );
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::Different),
+            DirDiffState::Modified
+        );
+        assert_eq!(
+            DirDiffState::from_compare_result(FileCompareResult::FileError),
+            DirDiffState::Error
+        );
+    }
+
+    #[test]
+    fn error_rows_follow_modified_filter() {
+        let modified_only = filter(&[DirDiffState::Modified]);
+        assert!(should_show(
+            DirDiffState::Error,
+            false,
+            false,
+            &modified_only,
+            false
+        ));
+        let empty = filter(&[]);
+        assert!(!should_show(
+            DirDiffState::Error,
+            false,
+            false,
+            &empty,
+            false
+        ));
+        assert!(should_show(DirDiffState::Error, true, false, &empty, false));
+    }
+
+    #[test]
+    fn visible_file_predicate_ignores_directories() {
+        let nested = dir("a", vec![dir("b", vec![file("same", DirDiffState::Same)])]);
+        let empty = filter(&[]);
+        assert!(!has_visible_file(&nested, &empty, false));
+        assert!(has_visible_file(&nested, &empty, true));
+    }
+
+    #[test]
+    fn visible_change_predicate_respects_filters() {
+        let changed = dir("a", vec![dir("b", vec![file("new", DirDiffState::New)])]);
+        let new_only = filter(&[DirDiffState::New]);
+        assert!(has_visible_file(&changed, &new_only, false));
+        assert!(has_visible_change(&changed, &new_only, false));
+
+        let empty = filter(&[]);
+        assert!(!has_visible_file(&changed, &empty, false));
+        assert!(!has_visible_change(&changed, &empty, false));
+    }
+
+    #[test]
+    fn identical_visible_files_do_not_trigger_expansion() {
+        let same_only = dir("a", vec![file("same", DirDiffState::Same)]);
+        let empty = filter(&[]);
+        assert!(has_visible_file(&same_only, &empty, true));
+        assert!(!has_visible_change(&same_only, &empty, true));
+    }
+
+    #[test]
+    fn strikethrough_only_on_absent_side() {
+        let left_only = file("a", DirDiffState::New);
+        assert!(!should_strikethrough(&left_only, PaneSide::Left));
+        assert!(should_strikethrough(&left_only, PaneSide::Right));
+
+        let right_only = file("b", DirDiffState::Missing);
+        assert!(should_strikethrough(&right_only, PaneSide::Left));
+        assert!(!should_strikethrough(&right_only, PaneSide::Right));
+
+        let modified = file("c", DirDiffState::Modified);
+        assert!(!should_strikethrough(&modified, PaneSide::Left));
+        assert!(!should_strikethrough(&modified, PaneSide::Right));
+
+        let directory = dir("sub", Vec::new());
+        assert!(!should_strikethrough(&directory, PaneSide::Left));
+    }
+
+    #[test]
+    fn classify_identical_content_with_different_mtimes() {
+        let a = temp_file("classify_mtime", "a.txt", b"hello");
+        let b = temp_file("classify_mtime", "b.txt", b"hello");
+        set_mtime(&a, 1_700_000_000);
+        set_mtime(&b, 1_700_000_010);
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+
+        assert_eq!(
+            classify_file_pair(&a, &b, 5, 5, &cache, &opts),
+            DirDiffState::Same
+        );
+    }
+
+    #[test]
+    fn classify_shallow_ignore_timestamp() {
+        let a = temp_file("classify_shallow", "a.txt", b"hello");
+        let b = temp_file("classify_shallow", "b.txt", b"hello");
+        set_mtime(&a, 1_700_000_000);
+        set_mtime(&b, 1_700_000_010);
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions {
+            shallow_comparison: true,
+            time_resolution_ns: -1,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            classify_file_pair(&a, &b, 5, 5, &cache, &opts),
+            DirDiffState::Same
+        );
+    }
+
+    #[test]
+    fn classify_different_content_same_size() {
+        let a = temp_file("classify_diff", "a.txt", b"AAAA");
+        let b = temp_file("classify_diff", "b.txt", b"BBBB");
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+
+        assert_eq!(
+            classify_file_pair(&a, &b, 4, 4, &cache, &opts),
+            DirDiffState::Modified
+        );
+    }
+
+    #[test]
+    fn classify_different_size_without_filters() {
+        let a = temp_file("classify_size", "a.txt", b"AAAA");
+        let b = temp_file("classify_size", "b.txt", b"BBBBBB");
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions {
+            apply_text_filters: false,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            classify_file_pair(&a, &b, 4, 6, &cache, &opts),
+            DirDiffState::Modified
+        );
+    }
+
+    fn entry(name: &str, pattern: &str, is_shell: bool) -> FilterEntry {
+        FilterEntry {
+            name: name.to_string(),
+            enabled: true,
+            pattern: pattern.to_string(),
+            is_shell,
+        }
+    }
+
+    #[test]
+    fn filename_filters_hide_version_control_dirs() {
+        let filters = FilenameFilters::from_settings(&MeldSettings::default());
+        for name in [".git", ".svn", ".hg", "CVS"] {
+            assert!(filters.is_filtered(name), "{name} should be filtered");
+        }
+        assert!(!filters.is_filtered("src"));
+        assert!(!filters.is_filtered("README.md"));
+    }
+
+    #[test]
+    fn filename_filters_disabled_entry_is_not_applied() {
+        let mut settings = MeldSettings::default();
+        let vcs = settings
+            .filename_filters
+            .iter_mut()
+            .find(|entry| entry.name == "Version Control")
+            .expect("version control filter");
+        vcs.enabled = false;
+
+        let filters = FilenameFilters::from_settings(&settings);
+        assert!(!filters.is_filtered(".git"));
+        assert!(!filters.is_filtered("CVS"));
+    }
+
+    #[test]
+    fn filename_filters_expand_braces() {
+        let filters = FilenameFilters::from_entries(&[entry("backups", "*.{orig,bak,swp}", true)]);
+        assert!(filters.is_filtered("x.orig"));
+        assert!(filters.is_filtered("x.bak"));
+        assert!(filters.is_filtered("x.swp"));
+        assert!(!filters.is_filtered("x.txt"));
+    }
+
+    #[test]
+    fn filename_filters_expand_braces_with_wildcards() {
+        let filters = FilenameFilters::from_entries(&[entry("objects", "{*.o,*.a}", true)]);
+        assert!(filters.is_filtered("main.o"));
+        assert!(filters.is_filtered("lib.a"));
+        assert!(!filters.is_filtered("main.c"));
+    }
+
+    #[test]
+    fn filename_filters_space_separated_are_anchored() {
+        let filters = FilenameFilters::from_entries(&[entry("vcs", ".git .svn CVS", true)]);
+        assert!(filters.is_filtered(".git"));
+        assert!(filters.is_filtered(".svn"));
+        assert!(filters.is_filtered("CVS"));
+        assert!(!filters.is_filtered("CVS2"));
+        assert!(!filters.is_filtered("x.git"));
+    }
+
+    #[test]
+    fn filename_filters_support_question_mark() {
+        let filters = FilenameFilters::from_entries(&[entry("q", "file?.txt", true)]);
+        assert!(filters.is_filtered("file1.txt"));
+        assert!(!filters.is_filtered("file12.txt"));
+    }
+
+    #[test]
+    fn filename_filters_empty_pattern_matches_nothing() {
+        let filters = FilenameFilters::from_entries(&[entry("empty", "   ", true)]);
+        assert!(!filters.is_filtered("anything"));
+        assert_eq!(
+            filters.fingerprint(),
+            FilenameFilters::default().fingerprint()
+        );
+    }
+
+    #[test]
+    fn filename_filters_invalid_regex_is_ignored() {
+        let filters = FilenameFilters::from_entries(&[entry("bad", "(", false)]);
+        assert!(!filters.is_filtered("anything"));
+    }
+
+    #[test]
+    fn filename_filter_fingerprint_tracks_enabled_state() {
+        let mut settings = MeldSettings::default();
+        let before = FilenameFilters::from_settings(&settings).fingerprint();
+        settings.filename_filters[2].enabled = false;
+        let after = FilenameFilters::from_settings(&settings).fingerprint();
+        assert_ne!(before, after);
     }
 }

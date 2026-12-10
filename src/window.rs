@@ -708,6 +708,7 @@ impl MeldWindow {
         w.setup_theme_watcher();
         w.setup_gear_actions();
         w.setup_text_filter_popover();
+        w.setup_folder_filter_popover();
         w
     }
 
@@ -1635,6 +1636,86 @@ impl MeldWindow {
 
         btn.set_popover(Some(&popover));
     }
+
+    /// Set up a popover for the folder "File Filters" button with checkboxes
+    /// for every filename filter defined in the current settings.
+    fn setup_folder_filter_popover(&self) {
+        let settings = Rc::clone(&self.settings);
+        let pages = Rc::clone(&self.pages);
+        let btn = self.folder_filter_btn.clone();
+
+        let popover = gtk::Popover::new();
+        popover.connect_show(move |pop| {
+            // Rebuild on each open so the list reflects the latest settings.
+            pop.set_child(gtk::Widget::NONE);
+
+            let vbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            vbox.set_margin_top(8);
+            vbox.set_margin_bottom(8);
+            vbox.set_margin_start(12);
+            vbox.set_margin_end(12);
+
+            let header = gtk::Label::new(Some(&tr!("File Filters")));
+            header.add_css_class("heading");
+            header.set_halign(gtk::Align::Start);
+            vbox.append(&header);
+
+            let filters = match MeldSettings::load() {
+                Ok(current) => current.filename_filters,
+                Err(e) => {
+                    log::error!("Failed to load filename filter settings: {}", e);
+                    settings.borrow().filename_filters.clone()
+                }
+            };
+
+            for (i, filter) in filters.iter().enumerate() {
+                let cb = gtk::CheckButton::with_label(&filter.name);
+                cb.set_active(filter.enabled);
+                let settings_cb = Rc::clone(&settings);
+                let pages_cb = Rc::clone(&pages);
+                cb.connect_toggled(move |check| {
+                    // Reload before mutating so we do not overwrite changes
+                    // saved by another settings surface (e.g. preferences).
+                    let mut updated = match MeldSettings::load() {
+                        Ok(current) => current,
+                        Err(e) => {
+                            log::error!("Failed to load filename filter settings: {}", e);
+                            settings_cb.borrow().clone()
+                        }
+                    };
+
+                    let Some(filter) = updated.filename_filters.get_mut(i) else {
+                        return;
+                    };
+                    let enabled = check.is_active();
+                    if filter.enabled == enabled {
+                        return;
+                    }
+                    filter.enabled = enabled;
+
+                    if let Err(e) = updated.save() {
+                        log::error!("Failed to save filename filter setting: {}", e);
+                    }
+
+                    // Keep the window's copy current without holding the
+                    // borrow while pages re-apply settings.
+                    {
+                        let mut current = settings_cb.borrow_mut();
+                        *current = updated.clone();
+                    }
+
+                    for page in pages_cb.borrow().iter() {
+                        page.apply_settings(&updated);
+                    }
+                });
+                vbox.append(&cb);
+            }
+
+            pop.set_child(Some(&vbox));
+        });
+
+        btn.set_popover(Some(&popover));
+    }
 }
 
 /// Build and configure a `FileDiff`, optionally installing in-page drop targets.
@@ -1764,7 +1845,7 @@ fn open_comparison_in_notebook(
 ) {
     if is_directory_comparison(gfiles) {
         let num_panes = gfiles.len().max(2);
-        let dirdiff = DirDiff::new(num_panes);
+        let dirdiff = DirDiff::new(num_panes, settings);
         attach_dir_open_callback(&dirdiff, notebook, pages, settings, window);
         dirdiff.set_folders(gfiles);
         dirdiff.set_locations();
@@ -2068,7 +2149,7 @@ fn handle_diff_request(
             } else {
                 gfiles.len().max(2)
             };
-            let dd = DirDiff::new(num_panes);
+            let dd = DirDiff::new(num_panes, settings);
             attach_dir_open_callback(&dd, notebook, pages, settings, window);
             if !gfiles.is_empty() {
                 dd.set_folders(&gfiles);

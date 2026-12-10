@@ -8,7 +8,7 @@ use gio::prelude::*;
 use glib::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,14 +18,15 @@ use std::time::Duration;
 
 use crate::config::settings::MeldSettings;
 use crate::diff::engine::DiffOp;
-use crate::diff::file_compare::{
-    self, DirDiffCache, FileCompareOptions, FileCompareResult, StatItem,
-};
+use crate::diff::file_compare::{options_from_settings, DirDiffCache, FileCompareOptions};
 use crate::tr;
 use crate::ui::style;
 use crate::window::MeldPage;
 
-use crate::diff::dir_state::{has_changes, should_show, side_meta, toggle_filter_state};
+use crate::diff::dir_state::{
+    classify_file_pair, compute_visibility, should_show, should_strikethrough, side_meta,
+    toggle_filter_state, EntryVisibility, FilenameFilters,
+};
 pub use crate::diff::dir_state::{DirDiffEntry, DirDiffState, PaneSide};
 
 /// Attach the state colour attributes to a tree column.
@@ -37,6 +38,12 @@ pub use crate::diff::dir_state::{DirDiffEntry, DirDiffState, PaneSide};
 fn add_state_color_attributes(column: &gtk::TreeViewColumn, renderer: &gtk::CellRendererText) {
     column.add_attribute(renderer, "foreground", 5);
     column.add_attribute(renderer, "foreground-set", 6);
+}
+
+/// Attach the strikethrough attribute to the name column.
+#[allow(deprecated)]
+fn add_strikethrough_attribute(column: &gtk::TreeViewColumn, renderer: &gtk::CellRendererText) {
+    column.add_attribute(renderer, "strikethrough", 8);
 }
 
 /// Full directory comparison with multi-pane layout.
@@ -54,13 +61,23 @@ pub struct DirDiff {
     /// Cached file-comparison results, avoiding repeated reads.
     cache: std::sync::Arc<DirDiffCache>,
     /// Options controlling how file contents are compared.
-    compare_options: FileCompareOptions,
+    compare_options: Rc<RefCell<FileCompareOptions>>,
+    /// Fingerprint of the last applied options, used to avoid needless rescans.
+    options_fingerprint: Cell<u64>,
+    /// Compiled filename filters applied during scanning.
+    filename_filters: Rc<RefCell<FilenameFilters>>,
+    /// Fingerprint of the last applied filename filters.
+    filename_filters_fingerprint: Cell<u64>,
     /// Callback invoked with the file paths to compare when a row is activated.
     on_open_diff: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
 }
 
 impl DirDiff {
-    pub fn new(_num_folders: usize) -> Self {
+    pub fn new(_num_folders: usize, settings: &MeldSettings) -> Self {
+        let compare_options = options_from_settings(settings);
+        let options_fingerprint = compare_options.fingerprint();
+        let filename_filters = FilenameFilters::from_settings(settings);
+        let filename_filters_fingerprint = filename_filters.fingerprint();
         let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         // Toolbar
@@ -95,7 +112,7 @@ impl DirDiff {
         let panes_hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes_hbox.set_vexpand(true);
 
-        let column_types: [glib::Type; 8] = [
+        let column_types: [glib::Type; 9] = [
             String::static_type(), // 0: name
             String::static_type(), // 1: state
             String::static_type(), // 2: size
@@ -104,6 +121,7 @@ impl DirDiff {
             String::static_type(), // 5: foreground colour
             bool::static_type(),   // 6: foreground-set
             bool::static_type(),   // 7: expand directory with changes
+            bool::static_type(),   // 8: strikethrough
         ];
 
         let tree_views: Rc<RefCell<Vec<gtk::TreeView>>> =
@@ -170,6 +188,9 @@ impl DirDiff {
                     // Colour the name and state cells by entry state.
                     add_state_color_attributes(&column, &renderer);
                 }
+                if i == 0 {
+                    add_strikethrough_attribute(&column, &renderer);
+                }
                 column.set_resizable(true);
                 column.set_min_width(80);
                 tree_view.append_column(&column);
@@ -197,11 +218,7 @@ impl DirDiff {
 
         // Overview (chunk) map on the right edge.
         let overview_map = build_dir_overview_map(&entries, &tree_views);
-        overview_map.set_visible(
-            MeldSettings::load()
-                .map(|s| s.show_overview_map)
-                .unwrap_or(true),
-        );
+        overview_map.set_visible(settings.show_overview_map);
         panes_hbox.append(&overview_map);
 
         // Button connections using Rc clones
@@ -279,7 +296,10 @@ impl DirDiff {
             scan_cancel: Rc::new(RefCell::new(None)),
             scan_source: Rc::new(RefCell::new(None)),
             cache: std::sync::Arc::new(DirDiffCache::new()),
-            compare_options: FileCompareOptions::default(),
+            compare_options: Rc::new(RefCell::new(compare_options)),
+            options_fingerprint: Cell::new(options_fingerprint),
+            filename_filters: Rc::new(RefCell::new(filename_filters)),
+            filename_filters_fingerprint: Cell::new(filename_filters_fingerprint),
             on_open_diff: open_diff_cb,
         }
     }
@@ -328,10 +348,11 @@ impl DirDiff {
         let cancel_clone = std::sync::Arc::clone(&cancel);
 
         let cache = std::sync::Arc::clone(&self.cache);
-        let opts = self.compare_options.clone();
+        let opts = self.compare_options.borrow().clone();
+        let filters = self.filename_filters.borrow().clone();
 
         std::thread::spawn(move || {
-            let result = scan_recursive(&dir_a, &dir_b, &cache, &opts);
+            let result = scan_recursive(&dir_a, &dir_b, &cache, &opts, &filters);
             if cancel_clone.load(Ordering::SeqCst) {
                 return;
             }
@@ -388,6 +409,25 @@ impl MeldPage for DirDiff {
     }
     fn apply_settings(&self, settings: &MeldSettings) {
         self.overview_map.set_visible(settings.show_overview_map);
+
+        let next_options = options_from_settings(settings);
+        let next_options_fingerprint = next_options.fingerprint();
+        let next_filters = FilenameFilters::from_settings(settings);
+        let next_filters_fingerprint = next_filters.fingerprint();
+
+        let options_changed = next_options_fingerprint != self.options_fingerprint.get();
+        let filters_changed = next_filters_fingerprint != self.filename_filters_fingerprint.get();
+        if options_changed || filters_changed {
+            *self.compare_options.borrow_mut() = next_options;
+            self.options_fingerprint.set(next_options_fingerprint);
+            *self.filename_filters.borrow_mut() = next_filters;
+            self.filename_filters_fingerprint
+                .set(next_filters_fingerprint);
+            self.cache.clear();
+            self.set_locations();
+            return;
+        }
+
         for (i, tv) in self.tree_views.iter().enumerate() {
             repopulate_tree(
                 tv,
@@ -470,24 +510,25 @@ fn scan_recursive(
     dir_b: &Path,
     cache: &DirDiffCache,
     opts: &FileCompareOptions,
+    filters: &FilenameFilters,
 ) -> Vec<DirDiffEntry> {
     let mut file_map: HashMap<String, (Option<std::fs::DirEntry>, Option<std::fs::DirEntry>)> =
         HashMap::new();
-    collect_entries(dir_a, &mut file_map, true);
-    collect_entries(dir_b, &mut file_map, false);
+    collect_entries(dir_a, &mut file_map, true, filters);
+    collect_entries(dir_b, &mut file_map, false, filters);
 
     let mut result = Vec::new();
     for (name, (entry_a, entry_b)) in &file_map {
         let meta_a = entry_a.as_ref().and_then(|e| e.metadata().ok());
         let meta_b = entry_b.as_ref().and_then(|e| e.metadata().ok());
-        let (is_dir, state) = determine_state(meta_a.as_ref(), meta_b.as_ref());
+        let (is_dir, presence_state) = detect_entry_state(meta_a.as_ref(), meta_b.as_ref());
 
         let entry = if let (Some(a), Some(b)) = (entry_a, entry_b) {
             if is_dir {
-                let children = scan_recursive(&a.path(), &b.path(), cache, opts);
+                let children = scan_recursive(&a.path(), &b.path(), cache, opts, filters);
                 DirDiffEntry {
                     name: name.clone(),
-                    state,
+                    state: presence_state.unwrap_or(DirDiffState::Same),
                     size_a: 0,
                     size_b: 0,
                     modified_a: 0,
@@ -500,15 +541,16 @@ fn scan_recursive(
                 let size_b = meta_b.as_ref().map(|m| m.len()).unwrap_or(0);
                 let mod_a = extract_ts(meta_a.as_ref());
                 let mod_b = extract_ts(meta_b.as_ref());
-                let final_state = if state == DirDiffState::Same {
-                    match cache.files_same(a.path().as_path(), b.path().as_path(), opts) {
-                        FileCompareResult::Same => DirDiffState::Same,
-                        FileCompareResult::SameFiltered => DirDiffState::Filtered,
-                        FileCompareResult::FileError => DirDiffState::Error,
-                        _ => DirDiffState::Modified,
-                    }
-                } else {
-                    state
+                let final_state = match presence_state {
+                    Some(state) => state,
+                    None => classify_file_pair(
+                        a.path().as_path(),
+                        b.path().as_path(),
+                        size_a,
+                        size_b,
+                        cache,
+                        opts,
+                    ),
                 };
                 DirDiffEntry {
                     name: name.clone(),
@@ -526,7 +568,7 @@ fn scan_recursive(
             let size_b = meta_b.as_ref().map(|m| m.len()).unwrap_or(0);
             DirDiffEntry {
                 name: name.clone(),
-                state,
+                state: presence_state.unwrap_or(DirDiffState::Error),
                 size_a,
                 size_b,
                 modified_a: extract_ts(meta_a.as_ref()),
@@ -551,10 +593,14 @@ fn collect_entries(
     dir: &Path,
     map: &mut HashMap<String, (Option<std::fs::DirEntry>, Option<std::fs::DirEntry>)>,
     is_left: bool,
+    filters: &FilenameFilters,
 ) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            if filters.is_filtered(&name) {
+                continue;
+            }
             let slot = map.entry(name).or_insert((None, None));
             if is_left {
                 slot.0 = Some(entry);
@@ -565,44 +611,24 @@ fn collect_entries(
     }
 }
 
-fn determine_state(
+/// Detect whether an entry pair is a directory and, for one-sided entries or
+/// directories, its state. Both-present regular files return `None` and are
+/// classified by content in `scan_recursive`.
+fn detect_entry_state(
     ma: Option<&std::fs::Metadata>,
     mb: Option<&std::fs::Metadata>,
-) -> (bool, DirDiffState) {
+) -> (bool, Option<DirDiffState>) {
     match (ma, mb) {
-        (None, Some(_)) => (false, DirDiffState::Missing),
-        (Some(_), None) => (false, DirDiffState::New),
+        (None, Some(_)) => (false, Some(DirDiffState::Missing)),
+        (Some(_), None) => (false, Some(DirDiffState::New)),
         (Some(ma), Some(mb)) => {
             if ma.is_dir() || mb.is_dir() {
-                return (true, DirDiffState::Same);
-            }
-            let sa = StatItem {
-                mode: file_compare::mode_bits(ma),
-                size: ma.len(),
-                mtime_ns: file_compare::mtime_nanos(ma),
-            };
-            let sb = StatItem {
-                mode: file_compare::mode_bits(mb),
-                size: mb.len(),
-                mtime_ns: file_compare::mtime_nanos(mb),
-            };
-            if sa.shallow_equal(&sb, 10_000_000_000) {
-                (false, DirDiffState::Same)
+                (true, Some(DirDiffState::Same))
             } else {
-                (false, DirDiffState::Modified)
+                (false, None)
             }
         }
-        (None, None) => (false, DirDiffState::Error),
-    }
-}
-
-fn compare_contents(a: &Path, b: &Path) -> DirDiffState {
-    let opts = FileCompareOptions::default();
-    match file_compare::files_same(a, b, &opts) {
-        FileCompareResult::Same => DirDiffState::Same,
-        FileCompareResult::SameFiltered => DirDiffState::Filtered,
-        FileCompareResult::FileError => DirDiffState::Error,
-        _ => DirDiffState::Modified,
+        (None, None) => (false, Some(DirDiffState::Error)),
     }
 }
 
@@ -662,7 +688,16 @@ fn repopulate_tree(
         return;
     };
     store.clear();
-    populate_level(&store, None, side, entries, filter, show_identical);
+    let visibility = compute_visibility(entries, filter, show_identical);
+    populate_level(
+        &store,
+        None,
+        side,
+        entries,
+        &visibility,
+        filter,
+        show_identical,
+    );
     expand_changed_rows(tv, &store);
 }
 
@@ -694,10 +729,14 @@ fn populate_level(
     parent: Option<&gtk::TreeIter>,
     side: PaneSide,
     entries: &[DirDiffEntry],
+    visibility: &[EntryVisibility],
     filter: &HashSet<DirDiffState>,
     show_identical: bool,
 ) {
-    for entry in entries {
+    for (entry, vis) in entries.iter().zip(visibility.iter()) {
+        if entry.is_dir && !vis.has_visible_file && !show_identical {
+            continue;
+        }
         if !should_show(
             entry.state,
             entry.is_dir,
@@ -708,12 +747,13 @@ fn populate_level(
             continue;
         }
         let iter = store.append(parent);
-        populate_row(store, &iter, entry, side);
+        populate_row(store, &iter, entry, side, vis.has_visible_change);
         populate_level(
             store,
             Some(&iter),
             side,
             &entry.children,
+            &vis.children,
             filter,
             show_identical,
         );
@@ -726,6 +766,7 @@ fn populate_row(
     iter: &gtk::TreeIter,
     entry: &DirDiffEntry,
     side: PaneSide,
+    expand: bool,
 ) {
     let (size_str, mod_str) = match side_meta(entry, side) {
         Some((size, mtime)) => (size.to_string(), format_mtime(mtime)),
@@ -747,8 +788,8 @@ fn populate_row(
     };
     store.set_value(iter, 5, &color.to_value());
     store.set_value(iter, 6, &color_set.to_value());
-    let expand = entry.is_dir && has_changes(entry);
     store.set_value(iter, 7, &expand.to_value());
+    store.set_value(iter, 8, &should_strikethrough(entry, side).to_value());
 }
 
 /// Reconstruct the relative path of the selected tree row by walking from the
@@ -921,5 +962,84 @@ mod time_tests {
     #[test]
     fn known_timestamp_is_non_empty() {
         assert!(!format_mtime(1_700_000_000).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use crate::config::settings::FilterEntry;
+    use crate::diff::file_compare::{DirDiffCache, FileCompareOptions};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_tree(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("meld_rs_dirdiff_scan_{test}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git").join("config"), b"x").unwrap();
+        fs::write(dir.join("normal.txt"), b"hello").unwrap();
+        dir
+    }
+
+    fn filters_hiding_git() -> FilenameFilters {
+        FilenameFilters::from_entries(&[FilterEntry {
+            name: "vcs".to_string(),
+            enabled: true,
+            pattern: ".git".to_string(),
+            is_shell: true,
+        }])
+    }
+
+    fn names(entries: &[DirDiffEntry]) -> Vec<String> {
+        entries.iter().map(|entry| entry.name.clone()).collect()
+    }
+
+    #[test]
+    fn scan_skips_filtered_entries() {
+        let root = temp_tree("filtered");
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = filters_hiding_git();
+
+        let entries = scan_recursive(&root, &root, &cache, &opts, &filters);
+        let names = names(&entries);
+        assert!(names.iter().any(|name| name == "normal.txt"));
+        assert!(
+            !names.iter().any(|name| name == ".git"),
+            "filtered dir leaked: {names:?}"
+        );
+    }
+
+    #[test]
+    fn scan_without_filters_includes_git() {
+        let root = temp_tree("unfiltered");
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = FilenameFilters::default();
+
+        let entries = scan_recursive(&root, &root, &cache, &opts, &filters);
+        assert!(names(&entries).iter().any(|name| name == ".git"));
+    }
+
+    #[test]
+    fn scan_hides_one_sided_filtered_dir() {
+        let left = temp_tree("one_sided");
+        let right = std::env::temp_dir().join("meld_rs_dirdiff_scan_one_sided_right");
+        let _ = fs::remove_dir_all(&right);
+        fs::create_dir_all(&right).unwrap();
+        fs::write(right.join("normal.txt"), b"hello").unwrap();
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = filters_hiding_git();
+
+        let entries = scan_recursive(&left, &right, &cache, &opts, &filters);
+        let names = names(&entries);
+        assert!(names.iter().any(|name| name == "normal.txt"));
+        assert!(
+            !names.iter().any(|name| name == ".git"),
+            "one-sided .git leaked: {names:?}"
+        );
     }
 }
