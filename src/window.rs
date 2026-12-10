@@ -1764,7 +1764,7 @@ fn open_comparison_in_notebook(
 ) {
     if is_directory_comparison(gfiles) {
         let num_panes = gfiles.len().max(2);
-        let dirdiff = DirDiff::new(num_panes);
+        let dirdiff = DirDiff::new(num_panes, settings);
         attach_dir_open_callback(&dirdiff, notebook, pages, settings, window);
         dirdiff.set_folders(gfiles);
         dirdiff.set_locations();
@@ -2068,7 +2068,7 @@ fn handle_diff_request(
             } else {
                 gfiles.len().max(2)
             };
-            let dd = DirDiff::new(num_panes);
+            let dd = DirDiff::new(num_panes, settings);
             attach_dir_open_callback(&dd, notebook, pages, settings, window);
             if !gfiles.is_empty() {
                 dd.set_folders(&gfiles);

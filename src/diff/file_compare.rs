@@ -8,9 +8,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::config::settings::MeldSettings;
 use crate::utils::remove_blank_lines;
 
 /// Result of comparing two files (or lists of files).
@@ -59,6 +60,29 @@ impl Default for FileCompareOptions {
             apply_text_filters: true,
             text_filter_patterns: Vec::new(),
         }
+    }
+}
+
+/// Build folder-comparison options from user settings.
+///
+/// `ignore_blank_lines` stays at `true` to preserve the current folder
+/// behaviour; mapping the global setting is a separate decision.
+pub fn options_from_settings(settings: &MeldSettings) -> FileCompareOptions {
+    let patterns: Vec<regex::bytes::Regex> = if settings.folder_filter_text {
+        settings
+            .active_text_filter_regexes()
+            .iter()
+            .filter_map(|pattern| regex::bytes::Regex::new(pattern).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    FileCompareOptions {
+        shallow_comparison: settings.folder_shallow_comparison,
+        time_resolution_ns: i64::from(settings.folder_time_resolution),
+        ignore_blank_lines: true,
+        apply_text_filters: settings.folder_filter_text && !patterns.is_empty(),
+        text_filter_patterns: patterns,
     }
 }
 
@@ -183,6 +207,8 @@ pub fn files_same(path_a: &Path, path_b: &Path, options: &FileCompareOptions) ->
 /// Cache key for `files_same` results, combining file stats and options.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
+    path_a: PathBuf,
+    path_b: PathBuf,
     size_a: u64,
     mtime_a: i64,
     size_b: u64,
@@ -221,11 +247,13 @@ impl DirDiffCache {
             Err(_) => return FileCompareResult::FileError,
         };
         let key = CacheKey {
+            path_a: path_a.to_path_buf(),
+            path_b: path_b.to_path_buf(),
             size_a: stat_a.size,
             mtime_a: stat_a.mtime_ns,
             size_b: stat_b.size,
             mtime_b: stat_b.mtime_ns,
-            options_hash: options.hash_key(),
+            options_hash: options.fingerprint(),
         };
         {
             let cache = self.cache.lock().unwrap();
@@ -250,13 +278,16 @@ impl Default for DirDiffCache {
 }
 
 impl FileCompareOptions {
-    fn hash_key(&self) -> u64 {
+    /// Fingerprint of every option that can change a comparison result.
+    pub fn fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.shallow_comparison.hash(&mut h);
         self.time_resolution_ns.hash(&mut h);
         self.ignore_blank_lines.hash(&mut h);
         self.apply_text_filters.hash(&mut h);
-        self.text_filter_patterns.len().hash(&mut h);
+        for pattern in &self.text_filter_patterns {
+            pattern.as_str().hash(&mut h);
+        }
         h.finish()
     }
 }
@@ -354,7 +385,9 @@ pub(crate) fn mtime_nanos(meta: &fs::Metadata) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::settings::MeldSettings;
     use std::io::Write;
+    use std::time::{Duration, SystemTime};
 
     // Helper: create a temp file with the given content
     fn temp_file(name: &str, content: &[u8]) -> std::path::PathBuf {
@@ -364,6 +397,21 @@ mod tests {
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(content).unwrap();
         path
+    }
+
+    fn temp_file_in(test: &str, name: &str, content: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("meld_rs_fc_{test}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join(name);
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(content).unwrap();
+        path
+    }
+
+    fn set_mtime(path: &std::path::Path, secs: u64) {
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
     }
 
     fn default_opts() -> FileCompareOptions {
@@ -592,5 +640,105 @@ mod tests {
         cache.clear();
         let r = cache.files_same(&a, &b, &opts);
         assert_eq!(r, FileCompareResult::Same);
+    }
+
+    #[test]
+    fn test_options_from_settings_maps_folder_keys() {
+        let settings = MeldSettings {
+            folder_shallow_comparison: true,
+            folder_time_resolution: -1,
+            folder_filter_text: false,
+            ..MeldSettings::default()
+        };
+
+        let opts = options_from_settings(&settings);
+
+        assert!(opts.shallow_comparison);
+        assert_eq!(opts.time_resolution_ns, -1);
+        assert!(!opts.apply_text_filters);
+        assert!(opts.text_filter_patterns.is_empty());
+        assert!(opts.ignore_blank_lines);
+    }
+
+    #[test]
+    fn test_options_from_settings_compiles_active_text_filters() {
+        let mut settings = MeldSettings {
+            folder_filter_text: true,
+            ..MeldSettings::default()
+        };
+        settings.text_filters[1].enabled = true;
+
+        let opts = options_from_settings(&settings);
+
+        assert!(opts.apply_text_filters);
+        assert_eq!(opts.text_filter_patterns.len(), 1);
+    }
+
+    #[test]
+    fn test_fingerprint_includes_pattern_contents() {
+        let a = FileCompareOptions {
+            apply_text_filters: true,
+            text_filter_patterns: vec![regex::bytes::Regex::new("A").unwrap()],
+            ..Default::default()
+        };
+        let b = FileCompareOptions {
+            apply_text_filters: true,
+            text_filter_patterns: vec![regex::bytes::Regex::new("B").unwrap()],
+            ..Default::default()
+        };
+
+        assert_ne!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn test_cache_invalidates_on_pattern_change() {
+        let a = temp_file_in("cache_filters", "a.txt", b"AX");
+        let b = temp_file_in("cache_filters", "b.txt", b"BX");
+        let filters_both = FileCompareOptions {
+            ignore_blank_lines: false,
+            apply_text_filters: true,
+            text_filter_patterns: vec![regex::bytes::Regex::new("AX|BX").unwrap()],
+            ..Default::default()
+        };
+        let filters_one = FileCompareOptions {
+            ignore_blank_lines: false,
+            apply_text_filters: true,
+            text_filter_patterns: vec![regex::bytes::Regex::new("AX|CX").unwrap()],
+            ..Default::default()
+        };
+
+        let cache = DirDiffCache::new();
+
+        assert_eq!(
+            cache.files_same(&a, &b, &filters_both),
+            FileCompareResult::SameFiltered
+        );
+        assert_eq!(
+            cache.files_same(&a, &b, &filters_one),
+            FileCompareResult::Different
+        );
+    }
+
+    #[test]
+    fn test_cache_key_includes_paths() {
+        let same_a = temp_file_in("cache_paths", "same_a.txt", b"AAAA");
+        let same_b = temp_file_in("cache_paths", "same_b.txt", b"AAAA");
+        let diff_a = temp_file_in("cache_paths", "diff_a.txt", b"AAAA");
+        let diff_b = temp_file_in("cache_paths", "diff_b.txt", b"BBBB");
+        for path in [&same_a, &same_b, &diff_a, &diff_b] {
+            set_mtime(path, 1_700_000_000);
+        }
+
+        let opts = no_filter_opts();
+        let cache = DirDiffCache::new();
+
+        assert_eq!(
+            cache.files_same(&same_a, &same_b, &opts),
+            FileCompareResult::Same
+        );
+        assert_eq!(
+            cache.files_same(&diff_a, &diff_b, &opts),
+            FileCompareResult::Different
+        );
     }
 }
