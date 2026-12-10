@@ -5,10 +5,16 @@
 //! [`crate::diff::dirdiff`] (behind the `gui` feature).
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+use regex::bytes::Regex;
+
+use crate::config::settings::{FilterEntry, MeldSettings};
 use crate::diff::file_compare::{DirDiffCache, FileCompareOptions, FileCompareResult};
+use crate::utils::text_filter::glob_to_regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DirDiffState {
@@ -262,6 +268,115 @@ pub fn toggle_filter_state(
     } else {
         f.remove(&state);
     }
+}
+
+/// Compiled filename filters applied while scanning a directory comparison.
+///
+/// Each enabled [`FilterEntry`] with `is_shell == true` is a space-separated
+/// list of shell globs; brace groups such as `*.{orig,bak}` are expanded before
+/// being translated by [`glob_to_regex`]. Entries with `is_shell == false` are
+/// compiled as raw regular expressions. Invalid or empty patterns are ignored
+/// rather than causing a panic.
+#[derive(Debug, Clone, Default)]
+pub struct FilenameFilters {
+    matchers: Vec<Regex>,
+}
+
+impl FilenameFilters {
+    /// Build a filter set from the enabled entries only.
+    pub fn from_entries(entries: &[FilterEntry]) -> Self {
+        let mut matchers = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.enabled) {
+            if entry.is_shell {
+                let expanded = expand_braces(&entry.pattern);
+                if let Some(re) = glob_to_regex(&expanded) {
+                    matchers.push(re);
+                }
+            } else if let Ok(re) = Regex::new(&entry.pattern) {
+                matchers.push(re);
+            }
+        }
+        Self { matchers }
+    }
+
+    /// Build a filter set from the user settings.
+    pub fn from_settings(settings: &MeldSettings) -> Self {
+        Self::from_entries(&settings.filename_filters)
+    }
+
+    /// Return `true` if `name` matches any enabled filter.
+    pub fn is_filtered(&self, name: &str) -> bool {
+        let bytes = name.as_bytes();
+        self.matchers.iter().any(|matcher| matcher.is_match(bytes))
+    }
+
+    /// Fingerprint of the compiled filters, used to detect changes.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for matcher in &self.matchers {
+            matcher.as_str().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+/// Expand shell brace groups (`{a,b}`) into space-separated alternatives.
+///
+/// Handles nested groups and several groups (their cartesian product). A
+/// pattern without a balanced group is returned unchanged, so `glob_to_regex`
+/// can treat any unmatched braces literally.
+fn expand_braces(pattern: &str) -> String {
+    let Some(open) = pattern.find('{') else {
+        return pattern.to_string();
+    };
+
+    // Locate the close brace that matches the first opening brace.
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, ch) in pattern[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return pattern.to_string();
+    };
+
+    let prefix = &pattern[..open];
+    let suffix = &pattern[close + 1..];
+    let inner = &pattern[open + 1..close];
+
+    // Split on commas that are not nested inside another brace group.
+    let mut alternatives = Vec::new();
+    let mut depth = 0usize;
+    let mut last = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                alternatives.push(&inner[last..idx]);
+                last = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    alternatives.push(&inner[last..]);
+
+    let expanded: Vec<String> = alternatives
+        .into_iter()
+        .map(|alt| expand_braces(&format!("{prefix}{alt}{suffix}")))
+        .collect();
+
+    expanded.join(" ")
 }
 
 #[cfg(test)]
@@ -563,5 +678,98 @@ mod tests {
             classify_file_pair(&a, &b, 4, 6, &cache, &opts),
             DirDiffState::Modified
         );
+    }
+
+    fn entry(name: &str, pattern: &str, is_shell: bool) -> FilterEntry {
+        FilterEntry {
+            name: name.to_string(),
+            enabled: true,
+            pattern: pattern.to_string(),
+            is_shell,
+        }
+    }
+
+    #[test]
+    fn filename_filters_hide_version_control_dirs() {
+        let filters = FilenameFilters::from_settings(&MeldSettings::default());
+        for name in [".git", ".svn", ".hg", "CVS"] {
+            assert!(filters.is_filtered(name), "{name} should be filtered");
+        }
+        assert!(!filters.is_filtered("src"));
+        assert!(!filters.is_filtered("README.md"));
+    }
+
+    #[test]
+    fn filename_filters_disabled_entry_is_not_applied() {
+        let mut settings = MeldSettings::default();
+        let vcs = settings
+            .filename_filters
+            .iter_mut()
+            .find(|entry| entry.name == "Version Control")
+            .expect("version control filter");
+        vcs.enabled = false;
+
+        let filters = FilenameFilters::from_settings(&settings);
+        assert!(!filters.is_filtered(".git"));
+        assert!(!filters.is_filtered("CVS"));
+    }
+
+    #[test]
+    fn filename_filters_expand_braces() {
+        let filters = FilenameFilters::from_entries(&[entry("backups", "*.{orig,bak,swp}", true)]);
+        assert!(filters.is_filtered("x.orig"));
+        assert!(filters.is_filtered("x.bak"));
+        assert!(filters.is_filtered("x.swp"));
+        assert!(!filters.is_filtered("x.txt"));
+    }
+
+    #[test]
+    fn filename_filters_expand_braces_with_wildcards() {
+        let filters = FilenameFilters::from_entries(&[entry("objects", "{*.o,*.a}", true)]);
+        assert!(filters.is_filtered("main.o"));
+        assert!(filters.is_filtered("lib.a"));
+        assert!(!filters.is_filtered("main.c"));
+    }
+
+    #[test]
+    fn filename_filters_space_separated_are_anchored() {
+        let filters = FilenameFilters::from_entries(&[entry("vcs", ".git .svn CVS", true)]);
+        assert!(filters.is_filtered(".git"));
+        assert!(filters.is_filtered(".svn"));
+        assert!(filters.is_filtered("CVS"));
+        assert!(!filters.is_filtered("CVS2"));
+        assert!(!filters.is_filtered("x.git"));
+    }
+
+    #[test]
+    fn filename_filters_support_question_mark() {
+        let filters = FilenameFilters::from_entries(&[entry("q", "file?.txt", true)]);
+        assert!(filters.is_filtered("file1.txt"));
+        assert!(!filters.is_filtered("file12.txt"));
+    }
+
+    #[test]
+    fn filename_filters_empty_pattern_matches_nothing() {
+        let filters = FilenameFilters::from_entries(&[entry("empty", "   ", true)]);
+        assert!(!filters.is_filtered("anything"));
+        assert_eq!(
+            filters.fingerprint(),
+            FilenameFilters::default().fingerprint()
+        );
+    }
+
+    #[test]
+    fn filename_filters_invalid_regex_is_ignored() {
+        let filters = FilenameFilters::from_entries(&[entry("bad", "(", false)]);
+        assert!(!filters.is_filtered("anything"));
+    }
+
+    #[test]
+    fn filename_filter_fingerprint_tracks_enabled_state() {
+        let mut settings = MeldSettings::default();
+        let before = FilenameFilters::from_settings(&settings).fingerprint();
+        settings.filename_filters[2].enabled = false;
+        let after = FilenameFilters::from_settings(&settings).fingerprint();
+        assert_ne!(before, after);
     }
 }

@@ -25,7 +25,7 @@ use crate::window::MeldPage;
 
 use crate::diff::dir_state::{
     classify_file_pair, compute_visibility, should_show, should_strikethrough, side_meta,
-    toggle_filter_state, EntryVisibility,
+    toggle_filter_state, EntryVisibility, FilenameFilters,
 };
 pub use crate::diff::dir_state::{DirDiffEntry, DirDiffState, PaneSide};
 
@@ -64,6 +64,10 @@ pub struct DirDiff {
     compare_options: Rc<RefCell<FileCompareOptions>>,
     /// Fingerprint of the last applied options, used to avoid needless rescans.
     options_fingerprint: Cell<u64>,
+    /// Compiled filename filters applied during scanning.
+    filename_filters: Rc<RefCell<FilenameFilters>>,
+    /// Fingerprint of the last applied filename filters.
+    filename_filters_fingerprint: Cell<u64>,
     /// Callback invoked with the file paths to compare when a row is activated.
     on_open_diff: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
 }
@@ -72,6 +76,8 @@ impl DirDiff {
     pub fn new(_num_folders: usize, settings: &MeldSettings) -> Self {
         let compare_options = options_from_settings(settings);
         let options_fingerprint = compare_options.fingerprint();
+        let filename_filters = FilenameFilters::from_settings(settings);
+        let filename_filters_fingerprint = filename_filters.fingerprint();
         let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         // Toolbar
@@ -292,6 +298,8 @@ impl DirDiff {
             cache: std::sync::Arc::new(DirDiffCache::new()),
             compare_options: Rc::new(RefCell::new(compare_options)),
             options_fingerprint: Cell::new(options_fingerprint),
+            filename_filters: Rc::new(RefCell::new(filename_filters)),
+            filename_filters_fingerprint: Cell::new(filename_filters_fingerprint),
             on_open_diff: open_diff_cb,
         }
     }
@@ -341,9 +349,10 @@ impl DirDiff {
 
         let cache = std::sync::Arc::clone(&self.cache);
         let opts = self.compare_options.borrow().clone();
+        let filters = self.filename_filters.borrow().clone();
 
         std::thread::spawn(move || {
-            let result = scan_recursive(&dir_a, &dir_b, &cache, &opts);
+            let result = scan_recursive(&dir_a, &dir_b, &cache, &opts, &filters);
             if cancel_clone.load(Ordering::SeqCst) {
                 return;
             }
@@ -402,10 +411,18 @@ impl MeldPage for DirDiff {
         self.overview_map.set_visible(settings.show_overview_map);
 
         let next_options = options_from_settings(settings);
-        let fingerprint = next_options.fingerprint();
-        if fingerprint != self.options_fingerprint.get() {
+        let next_options_fingerprint = next_options.fingerprint();
+        let next_filters = FilenameFilters::from_settings(settings);
+        let next_filters_fingerprint = next_filters.fingerprint();
+
+        let options_changed = next_options_fingerprint != self.options_fingerprint.get();
+        let filters_changed = next_filters_fingerprint != self.filename_filters_fingerprint.get();
+        if options_changed || filters_changed {
             *self.compare_options.borrow_mut() = next_options;
-            self.options_fingerprint.set(fingerprint);
+            self.options_fingerprint.set(next_options_fingerprint);
+            *self.filename_filters.borrow_mut() = next_filters;
+            self.filename_filters_fingerprint
+                .set(next_filters_fingerprint);
             self.cache.clear();
             self.set_locations();
             return;
@@ -493,11 +510,12 @@ fn scan_recursive(
     dir_b: &Path,
     cache: &DirDiffCache,
     opts: &FileCompareOptions,
+    filters: &FilenameFilters,
 ) -> Vec<DirDiffEntry> {
     let mut file_map: HashMap<String, (Option<std::fs::DirEntry>, Option<std::fs::DirEntry>)> =
         HashMap::new();
-    collect_entries(dir_a, &mut file_map, true);
-    collect_entries(dir_b, &mut file_map, false);
+    collect_entries(dir_a, &mut file_map, true, filters);
+    collect_entries(dir_b, &mut file_map, false, filters);
 
     let mut result = Vec::new();
     for (name, (entry_a, entry_b)) in &file_map {
@@ -507,7 +525,7 @@ fn scan_recursive(
 
         let entry = if let (Some(a), Some(b)) = (entry_a, entry_b) {
             if is_dir {
-                let children = scan_recursive(&a.path(), &b.path(), cache, opts);
+                let children = scan_recursive(&a.path(), &b.path(), cache, opts, filters);
                 DirDiffEntry {
                     name: name.clone(),
                     state: presence_state.unwrap_or(DirDiffState::Same),
@@ -575,10 +593,14 @@ fn collect_entries(
     dir: &Path,
     map: &mut HashMap<String, (Option<std::fs::DirEntry>, Option<std::fs::DirEntry>)>,
     is_left: bool,
+    filters: &FilenameFilters,
 ) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            if filters.is_filtered(&name) {
+                continue;
+            }
             let slot = map.entry(name).or_insert((None, None));
             if is_left {
                 slot.0 = Some(entry);
@@ -940,5 +962,84 @@ mod time_tests {
     #[test]
     fn known_timestamp_is_non_empty() {
         assert!(!format_mtime(1_700_000_000).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use crate::config::settings::FilterEntry;
+    use crate::diff::file_compare::{DirDiffCache, FileCompareOptions};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_tree(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("meld_rs_dirdiff_scan_{test}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git").join("config"), b"x").unwrap();
+        fs::write(dir.join("normal.txt"), b"hello").unwrap();
+        dir
+    }
+
+    fn filters_hiding_git() -> FilenameFilters {
+        FilenameFilters::from_entries(&[FilterEntry {
+            name: "vcs".to_string(),
+            enabled: true,
+            pattern: ".git".to_string(),
+            is_shell: true,
+        }])
+    }
+
+    fn names(entries: &[DirDiffEntry]) -> Vec<String> {
+        entries.iter().map(|entry| entry.name.clone()).collect()
+    }
+
+    #[test]
+    fn scan_skips_filtered_entries() {
+        let root = temp_tree("filtered");
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = filters_hiding_git();
+
+        let entries = scan_recursive(&root, &root, &cache, &opts, &filters);
+        let names = names(&entries);
+        assert!(names.iter().any(|name| name == "normal.txt"));
+        assert!(
+            !names.iter().any(|name| name == ".git"),
+            "filtered dir leaked: {names:?}"
+        );
+    }
+
+    #[test]
+    fn scan_without_filters_includes_git() {
+        let root = temp_tree("unfiltered");
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = FilenameFilters::default();
+
+        let entries = scan_recursive(&root, &root, &cache, &opts, &filters);
+        assert!(names(&entries).iter().any(|name| name == ".git"));
+    }
+
+    #[test]
+    fn scan_hides_one_sided_filtered_dir() {
+        let left = temp_tree("one_sided");
+        let right = std::env::temp_dir().join("meld_rs_dirdiff_scan_one_sided_right");
+        let _ = fs::remove_dir_all(&right);
+        fs::create_dir_all(&right).unwrap();
+        fs::write(right.join("normal.txt"), b"hello").unwrap();
+
+        let cache = DirDiffCache::new();
+        let opts = FileCompareOptions::default();
+        let filters = filters_hiding_git();
+
+        let entries = scan_recursive(&left, &right, &cache, &opts, &filters);
+        let names = names(&entries);
+        assert!(names.iter().any(|name| name == "normal.txt"));
+        assert!(
+            !names.iter().any(|name| name == ".git"),
+            "one-sided .git leaked: {names:?}"
+        );
     }
 }
