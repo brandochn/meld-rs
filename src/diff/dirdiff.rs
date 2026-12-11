@@ -56,6 +56,8 @@ pub struct DirDiff {
     entries: Rc<RefCell<Vec<DirDiffEntry>>>,
     state_filter: Rc<RefCell<HashSet<DirDiffState>>>,
     show_identical: Rc<RefCell<bool>>,
+    /// Suppresses cross-pane scroll/expansion syncing during programmatic rebuilds.
+    suppress_sync: Rc<Cell<bool>>,
     scan_cancel: Rc<RefCell<Option<std::sync::Arc<AtomicBool>>>>,
     scan_source: Rc<RefCell<Option<glib::SourceId>>>,
     /// Cached file-comparison results, avoiding repeated reads.
@@ -70,6 +72,27 @@ pub struct DirDiff {
     filename_filters_fingerprint: Cell<u64>,
     /// Callback invoked with the file paths to compare when a row is activated.
     on_open_diff: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
+}
+
+/// Restores the sync-suppression flag when dropped, even on early return.
+struct SyncSuppressGuard<'a> {
+    cell: &'a Cell<bool>,
+    previous: bool,
+}
+
+impl<'a> SyncSuppressGuard<'a> {
+    fn new(cell: &'a Cell<bool>) -> Self {
+        Self {
+            cell,
+            previous: cell.replace(true),
+        }
+    }
+}
+
+impl Drop for SyncSuppressGuard<'_> {
+    fn drop(&mut self) {
+        self.cell.set(self.previous);
+    }
 }
 
 impl DirDiff {
@@ -206,6 +229,10 @@ impl DirDiff {
 
         main_box.append(&panes_hbox);
 
+        let suppress_sync: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        connect_scroll_sync(&tree_views.borrow(), Rc::clone(&suppress_sync));
+        connect_expansion_sync(&tree_views.borrow(), Rc::clone(&suppress_sync));
+
         let entries: Rc<RefCell<Vec<DirDiffEntry>>> = Rc::new(RefCell::new(Vec::new()));
         let state_filter: Rc<RefCell<HashSet<DirDiffState>>> = Rc::new(RefCell::new({
             let mut s = HashSet::new();
@@ -223,13 +250,17 @@ impl DirDiff {
 
         // Button connections using Rc clones
         let tv_expand = Rc::clone(&tree_views);
+        let sup_expand = Rc::clone(&suppress_sync);
         expand_btn.connect_clicked(move |_| {
+            let _guard = SyncSuppressGuard::new(&sup_expand);
             for tv in tv_expand.borrow().iter() {
                 tv.expand_all();
             }
         });
         let tv_collapse = Rc::clone(&tree_views);
+        let sup_collapse = Rc::clone(&suppress_sync);
         collapse_btn.connect_clicked(move |_| {
+            let _guard = SyncSuppressGuard::new(&sup_collapse);
             for tv in tv_collapse.borrow().iter() {
                 tv.collapse_all();
             }
@@ -239,8 +270,9 @@ impl DirDiff {
         let e_rf = Rc::clone(&entries);
         let sf_rf = Rc::clone(&state_filter);
         let si_rf = Rc::clone(&show_identical);
+        let sup_rf = Rc::clone(&suppress_sync);
         refresh_btn.connect_clicked(move |_| {
-            repopulate_all(&tv_rf, &e_rf, &sf_rf, &si_rf);
+            repopulate_all(&tv_rf, &e_rf, &sf_rf, &si_rf, &sup_rf);
         });
 
         // Filter toggles
@@ -248,36 +280,40 @@ impl DirDiff {
         let e_new = Rc::clone(&entries);
         let sf_new = Rc::clone(&state_filter);
         let si_new = Rc::clone(&show_identical);
+        let sup_new = Rc::clone(&suppress_sync);
         new_cb.connect_toggled(move |cb| {
             toggle_filter_state(&sf_new, DirDiffState::New, cb.is_active());
-            repopulate_all(&tv_new, &e_new, &sf_new, &si_new);
+            repopulate_all(&tv_new, &e_new, &sf_new, &si_new, &sup_new);
         });
 
         let tv_mod = Rc::clone(&tree_views);
         let e_mod = Rc::clone(&entries);
         let sf_mod = Rc::clone(&state_filter);
         let si_mod = Rc::clone(&show_identical);
+        let sup_mod = Rc::clone(&suppress_sync);
         modified_cb.connect_toggled(move |cb| {
             toggle_filter_state(&sf_mod, DirDiffState::Modified, cb.is_active());
-            repopulate_all(&tv_mod, &e_mod, &sf_mod, &si_mod);
+            repopulate_all(&tv_mod, &e_mod, &sf_mod, &si_mod, &sup_mod);
         });
 
         let tv_miss = Rc::clone(&tree_views);
         let e_miss = Rc::clone(&entries);
         let sf_miss = Rc::clone(&state_filter);
         let si_miss = Rc::clone(&show_identical);
+        let sup_miss = Rc::clone(&suppress_sync);
         missing_cb.connect_toggled(move |cb| {
             toggle_filter_state(&sf_miss, DirDiffState::Missing, cb.is_active());
-            repopulate_all(&tv_miss, &e_miss, &sf_miss, &si_miss);
+            repopulate_all(&tv_miss, &e_miss, &sf_miss, &si_miss, &sup_miss);
         });
 
         let tv_ident = Rc::clone(&tree_views);
         let e_ident = Rc::clone(&entries);
         let sf_ident = Rc::clone(&state_filter);
         let si_ident = Rc::clone(&show_identical);
+        let sup_ident = Rc::clone(&suppress_sync);
         identical_cb.connect_toggled(move |cb| {
             *si_ident.borrow_mut() = cb.is_active();
-            repopulate_all(&tv_ident, &e_ident, &sf_ident, &si_ident);
+            repopulate_all(&tv_ident, &e_ident, &sf_ident, &si_ident, &sup_ident);
         });
 
         // Collect TreeView/Store from Rc before moving into Self
@@ -293,6 +329,7 @@ impl DirDiff {
             entries,
             state_filter,
             show_identical,
+            suppress_sync,
             scan_cancel: Rc::new(RefCell::new(None)),
             scan_source: Rc::new(RefCell::new(None)),
             cache: std::sync::Arc::new(DirDiffCache::new()),
@@ -332,11 +369,14 @@ impl DirDiff {
 
         self.cancel_scan();
 
-        self.entries.borrow_mut().clear();
-        for tv in &self.tree_views {
-            if let Some(model) = tv.model() {
-                if let Ok(store) = model.downcast::<gtk::TreeStore>() {
-                    store.clear();
+        {
+            let _guard = SyncSuppressGuard::new(&self.suppress_sync);
+            self.entries.borrow_mut().clear();
+            for tv in &self.tree_views {
+                if let Some(model) = tv.model() {
+                    if let Ok(store) = model.downcast::<gtk::TreeStore>() {
+                        store.clear();
+                    }
                 }
             }
         }
@@ -363,6 +403,7 @@ impl DirDiff {
         let tree_views = self.tree_views.clone();
         let state_filter = Rc::clone(&self.state_filter);
         let show_identical = Rc::clone(&self.show_identical);
+        let suppress_sync = Rc::clone(&self.suppress_sync);
 
         let source_id =
             glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
@@ -375,6 +416,7 @@ impl DirDiff {
                             &entries_ref.borrow(),
                             &state_filter.borrow(),
                             *show_identical.borrow(),
+                            &suppress_sync,
                         );
                     }
                     glib::ControlFlow::Break
@@ -435,6 +477,7 @@ impl MeldPage for DirDiff {
                 &self.entries.borrow(),
                 &self.state_filter.borrow(),
                 *self.show_identical.borrow(),
+                &self.suppress_sync,
             );
         }
     }
@@ -664,6 +707,7 @@ fn repopulate_all(
     entries: &Rc<RefCell<Vec<DirDiffEntry>>>,
     filter: &Rc<RefCell<HashSet<DirDiffState>>>,
     show_identical: &Rc<RefCell<bool>>,
+    suppress: &Rc<Cell<bool>>,
 ) {
     for (i, tv) in tree_views.borrow().iter().enumerate() {
         repopulate_tree(
@@ -672,6 +716,7 @@ fn repopulate_all(
             &entries.borrow(),
             &filter.borrow(),
             *show_identical.borrow(),
+            suppress,
         );
     }
 }
@@ -682,11 +727,13 @@ fn repopulate_tree(
     entries: &[DirDiffEntry],
     filter: &HashSet<DirDiffState>,
     show_identical: bool,
+    suppress: &Rc<Cell<bool>>,
 ) {
     let Some(model) = tv.model() else { return };
     let Ok(store) = model.downcast::<gtk::TreeStore>() else {
         return;
     };
+    let _guard = SyncSuppressGuard::new(suppress);
     store.clear();
     let visibility = compute_visibility(entries, filter, show_identical);
     populate_level(
@@ -699,6 +746,121 @@ fn repopulate_tree(
         show_identical,
     );
     expand_changed_rows(tv, &store);
+}
+
+/// Synchronise the vertical and horizontal scroll adjustments of every pane.
+fn connect_scroll_sync(tree_views: &[gtk::TreeView], suppress: Rc<Cell<bool>>) {
+    if tree_views.len() < 2 {
+        return;
+    }
+
+    for horizontal in [false, true] {
+        let adjustments: Vec<gtk::Adjustment> = tree_views
+            .iter()
+            .filter_map(|tv| {
+                if horizontal {
+                    tv.hadjustment()
+                } else {
+                    tv.vadjustment()
+                }
+            })
+            .collect();
+        if adjustments.len() < 2 {
+            continue;
+        }
+
+        for (i, master) in adjustments.iter().enumerate() {
+            let slaves: Vec<_> = adjustments
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, adj)| adj.downgrade())
+                .collect();
+            let suppress = Rc::clone(&suppress);
+            master.connect_value_changed(move |master_adj| {
+                if suppress.get() {
+                    return;
+                }
+                let _guard = SyncSuppressGuard::new(&suppress);
+                for slave in &slaves {
+                    let Some(slave) = slave.upgrade() else {
+                        continue;
+                    };
+                    let new_value = crate::diff::scroll_map::horizontal_sync_value(
+                        master_adj.value(),
+                        slave.lower(),
+                        slave.upper(),
+                        slave.page_size(),
+                    );
+                    if (slave.value() - new_value).abs() > 0.5 {
+                        slave.set_value(new_value);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Synchronise row expansion and collapse between panes.
+#[allow(deprecated)]
+fn connect_expansion_sync(tree_views: &[gtk::TreeView], suppress: Rc<Cell<bool>>) {
+    if tree_views.len() < 2 {
+        return;
+    }
+
+    for (i, tree_view) in tree_views.iter().enumerate() {
+        let others: Vec<_> = tree_views
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, tv)| tv.downgrade())
+            .collect();
+
+        let suppress_expanded = Rc::clone(&suppress);
+        let others_expanded = others.clone();
+        tree_view.connect_row_expanded(move |_tv, _iter, path| {
+            if suppress_expanded.get() {
+                return;
+            }
+            let _guard = SyncSuppressGuard::new(&suppress_expanded);
+            for other in &others_expanded {
+                let Some(other) = other.upgrade() else {
+                    continue;
+                };
+                let Some(model) = other.model() else {
+                    continue;
+                };
+                let Ok(store) = model.downcast::<gtk::TreeStore>() else {
+                    continue;
+                };
+                if store.iter(path).is_some() {
+                    other.expand_row(path, false);
+                }
+            }
+        });
+
+        let suppress_collapsed = Rc::clone(&suppress);
+        tree_view.connect_row_collapsed(move |_tv, _iter, path| {
+            if suppress_collapsed.get() {
+                return;
+            }
+            let _guard = SyncSuppressGuard::new(&suppress_collapsed);
+            for other in &others {
+                let Some(other) = other.upgrade() else {
+                    continue;
+                };
+                let Some(model) = other.model() else {
+                    continue;
+                };
+                let Ok(store) = model.downcast::<gtk::TreeStore>() else {
+                    continue;
+                };
+                if store.iter(path).is_some() {
+                    other.collapse_row(path);
+                }
+            }
+        });
+    }
 }
 
 /// Expand every directory whose subtree contains changes.
