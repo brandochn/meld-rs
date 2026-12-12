@@ -404,10 +404,14 @@ impl DirDiff {
         let state_filter = Rc::clone(&self.state_filter);
         let show_identical = Rc::clone(&self.show_identical);
         let suppress_sync = Rc::clone(&self.suppress_sync);
+        let scan_source = Rc::clone(&self.scan_source);
 
         let source_id =
             glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
                 Ok(result) => {
+                    // The source removes itself when we return Break. Clear the
+                    // slot first so a later cancel_scan() cannot try to remove it.
+                    *scan_source.borrow_mut() = None;
                     *entries_ref.borrow_mut() = result;
                     for (i, tv) in tree_views.iter().enumerate() {
                         repopulate_tree(
@@ -422,7 +426,10 @@ impl DirDiff {
                     glib::ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *scan_source.borrow_mut() = None;
+                    glib::ControlFlow::Break
+                }
             });
         *self.scan_source.borrow_mut() = Some(source_id);
     }
@@ -432,7 +439,15 @@ impl DirDiff {
             cancel.store(true, Ordering::SeqCst);
         }
         if let Some(src) = self.scan_source.borrow_mut().take() {
-            src.remove();
+            // A timeout source is destroyed as soon as its callback returns
+            // Break. Be defensive about a stale ID so filter changes can never
+            // turn that GLib critical into a panic across the GTK FFI boundary.
+            if glib::MainContext::default()
+                .find_source_by_id(&src)
+                .is_some()
+            {
+                src.remove();
+            }
         }
     }
 
