@@ -153,6 +153,21 @@ pub fn line_color(op: DiffOp) -> Option<Rgb> {
     }
 }
 
+/// Approximate window-background colour of the current theme.
+///
+/// The action gutter is transparent, so a zero-span chunk (which paints no
+/// fill of its own) shows this colour behind its icon.  The values mirror
+/// libadwaita's window-background colours (`#fafafa` / `#242424`) and are
+/// only used to keep such icons' contrast adequate; the exact shade is
+/// not critical.
+pub fn theme_background_rgb() -> Rgb {
+    if is_dark() {
+        (0.1412, 0.1412, 0.1412)
+    } else {
+        (0.9804, 0.9804, 0.9804)
+    }
+}
+
 /// Muted fill for the not-yet-processed part of the overview map.
 pub fn overview_track_rgba() -> (f64, f64, f64, f64) {
     if is_dark() {

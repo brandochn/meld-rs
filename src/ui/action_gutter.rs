@@ -18,6 +18,7 @@ use std::rc::Rc;
 use crate::diff::engine::{Chunk, DiffOp};
 use crate::tr;
 use crate::ui::style;
+use crate::utils::color;
 
 /// Visible line range `(first, end_exclusive)` of a text view, in buffer
 /// coordinates.
@@ -56,6 +57,11 @@ pub enum GutterAction {
     CopyUp,
     CopyDown,
 }
+
+/// Minimum WCAG contrast (3:1 for non-text graphics) that a gutter icon
+/// must reach against the background painted underneath it, once its
+/// alpha is blended over that background.
+const GUTTER_ICON_MIN_CONTRAST: f64 = 3.0;
 
 /// Callback signature: `fn(chunk_index: usize, action: GutterAction)`.
 pub type ActionCallback = Box<dyn Fn(usize, GutterAction) + 'static>;
@@ -519,6 +525,59 @@ fn draw_chunk_action(
         return;
     }
 
+    // Resolve the action icon's colour before painting the button
+    // washes: the icon must stay legible on whatever ends up underneath
+    // it — the chunk fill (or current-chunk tint over it), or, for a
+    // zero-span chunk with no fill, the theme background showing through
+    // the transparent gutter.  A fixed dark colour is invisible (~1:1)
+    // on the dark-theme fills, so adjust it the least amount needed to
+    // reach GUTTER_ICON_MIN_CONTRAST at its drawing alpha.
+    let action = classify_action(chunk, mode);
+    let desired_rgb = match action {
+        GutterAction::Replace => ARROW_ICON_RGB,
+        GutterAction::Delete => DELETE_ICON_RGB,
+        GutterAction::CopyUp | GutterAction::CopyDown => INSERT_ICON_RGB,
+    };
+    let icon_alpha = if pressed {
+        0.95
+    } else if hovered {
+        0.85
+    } else {
+        0.55
+    };
+    let button_alpha = if pressed {
+        0.12
+    } else if hovered {
+        0.06
+    } else {
+        0.0
+    };
+    let icon_background = if content {
+        current_tint
+            .or_else(|| style::fill_color(chunk.op))
+            .unwrap_or_else(style::theme_background_rgb)
+    } else {
+        style::theme_background_rgb()
+    };
+    // The pressed/hover washes below are painted under the icon, so it
+    // must contrast against the washed result, not the raw background.
+    let icon_background = if pressed {
+        color::blend_over((1.0, 1.0, 1.0), 0.25, icon_background)
+    } else {
+        icon_background
+    };
+    let icon_background = if button_alpha > 0.0 {
+        color::blend_over((0.0, 0.0, 0.0), button_alpha, icon_background)
+    } else {
+        icon_background
+    };
+    let icon_rgb = color::ensure_contrast(
+        desired_rgb,
+        icon_background,
+        icon_alpha,
+        GUTTER_ICON_MIN_CONTRAST,
+    );
+
     // Pressed highlight
     if pressed {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.25);
@@ -529,22 +588,21 @@ fn draw_chunk_action(
     // Button background
     let button_x = 1.0;
     let button_width = width - 2.0;
-    let alpha = if pressed {
-        0.12
-    } else if hovered {
-        0.06
-    } else {
-        0.0
-    };
-    if alpha > 0.0 {
-        cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+    if button_alpha > 0.0 {
+        cr.set_source_rgba(0.0, 0.0, 0.0, button_alpha);
         cr.rectangle(button_x, y + 1.0, button_width, h - 2.0);
         cr.fill().ok();
     }
 
-    // Button border on hover/press
+    // Button border on hover/press.  Uses the icon colour rather than a
+    // fixed black so it does not vanish on dark-theme chunk fills.
     if hovered || pressed {
-        cr.set_source_rgba(0.0, 0.0, 0.0, if pressed { 0.25 } else { 0.12 });
+        cr.set_source_rgba(
+            icon_rgb.0,
+            icon_rgb.1,
+            icon_rgb.2,
+            if pressed { 0.25 } else { 0.12 },
+        );
         cr.set_line_width(1.0);
         cr.rectangle(button_x + 0.5, y + 1.5, button_width - 1.0, h - 3.0);
         cr.stroke().ok();
@@ -555,23 +613,24 @@ fn draw_chunk_action(
     let cx = width / 2.0;
     let cy = y + h / 2.0;
     let half = 5.5;
-    let icon_alpha = if pressed {
-        0.95
-    } else if hovered {
-        0.85
-    } else {
-        0.55
-    };
-    let action = classify_action(chunk, mode);
 
     match action {
-        GutterAction::Replace => draw_arrow_icon(cr, cx, cy, half, direction, icon_alpha),
-        GutterAction::Delete => draw_delete_icon(cr, cx, cy, half, icon_alpha),
+        GutterAction::Replace => draw_arrow_icon(cr, cx, cy, half, direction, icon_rgb, icon_alpha),
+        GutterAction::Delete => draw_delete_icon(cr, cx, cy, half, icon_rgb, icon_alpha),
         GutterAction::CopyUp | GutterAction::CopyDown => {
-            draw_insert_icon(cr, cx, cy, half, icon_alpha)
+            draw_insert_icon(cr, cx, cy, half, icon_rgb, icon_alpha)
         }
     }
 }
+
+/// Desired (pre-adjustment) gutter icon colours.  These are the colours
+/// used whenever they already contrast enough with the background (the
+/// light theme); [`color::ensure_contrast`] moves them toward black or
+/// white only where they would otherwise be illegible, notably on the
+/// dark-theme chunk fills.
+const ARROW_ICON_RGB: (f64, f64, f64) = (0.2, 0.2, 0.2);
+const DELETE_ICON_RGB: (f64, f64, f64) = (0.55, 0.15, 0.15);
+const INSERT_ICON_RGB: (f64, f64, f64) = (0.15, 0.45, 0.15);
 
 /// A slim directional arrow (replace / apply) pointing in the copy direction,
 /// stroked rather than filled so it reads as a light Meld-style action icon.
@@ -581,9 +640,10 @@ fn draw_arrow_icon(
     cy: f64,
     half: f64,
     direction: GutterDirection,
+    rgb: (f64, f64, f64),
     alpha: f64,
 ) {
-    cr.set_source_rgba(0.2, 0.2, 0.2, alpha);
+    cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
     cr.set_line_width(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_join(cairo::LineJoin::Round);
@@ -604,8 +664,15 @@ fn draw_arrow_icon(
     cr.stroke().ok();
 }
 
-fn draw_delete_icon(cr: &cairo::Context, cx: f64, cy: f64, half: f64, alpha: f64) {
-    cr.set_source_rgba(0.55, 0.15, 0.15, alpha);
+fn draw_delete_icon(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    half: f64,
+    rgb: (f64, f64, f64),
+    alpha: f64,
+) {
+    cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
     cr.set_line_width(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.move_to(cx - half, cy - half);
@@ -616,8 +683,15 @@ fn draw_delete_icon(cr: &cairo::Context, cx: f64, cy: f64, half: f64, alpha: f64
     cr.stroke().ok();
 }
 
-fn draw_insert_icon(cr: &cairo::Context, cx: f64, cy: f64, half: f64, alpha: f64) {
-    cr.set_source_rgba(0.15, 0.45, 0.15, alpha);
+fn draw_insert_icon(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    half: f64,
+    rgb: (f64, f64, f64),
+    alpha: f64,
+) {
+    cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
     cr.set_line_width(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.move_to(cx - half, cy);
