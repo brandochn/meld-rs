@@ -465,6 +465,10 @@ impl MeldPage for DirDiff {
         gtk::ResponseType::Ok
     }
     fn apply_settings(&self, settings: &MeldSettings) {
+        // Install the diff-colour theme first so the repopulated rows
+        // below use the new colours.
+        crate::ui::style::set_diff_theme(settings);
+
         self.overview_map.set_visible(settings.show_overview_map);
 
         let next_options = options_from_settings(settings);

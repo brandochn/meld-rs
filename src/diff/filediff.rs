@@ -3634,6 +3634,10 @@ impl MeldPage for FileDiff {
     }
 
     fn apply_settings(&self, settings: &MeldSettings) {
+        // Install the diff-colour theme first so tag refreshes and
+        // redraws below use the new colours.
+        crate::ui::style::set_diff_theme(settings);
+
         // Editor properties — note: line numbers are rendered by the
         // ChunkGutterRenderer, not the built-in GtkSourceView gutter.
         // Calling set_show_line_numbers would create a duplicate column.
@@ -4201,7 +4205,9 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
     if tag_table.lookup("diff-insert").is_none() {
         let tag = gtk::TextTag::builder()
             .name("diff-insert")
-            .paragraph_background(style::fill_hex(DiffOp::Insert).unwrap_or("#d0ffa3"))
+            .paragraph_background(
+                style::fill_hex(DiffOp::Insert).unwrap_or_else(|| "#d0ffa3".to_string()),
+            )
             .build();
         tag_table.add(&tag);
     }
@@ -4210,7 +4216,9 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
     if tag_table.lookup("diff-replace").is_none() {
         let tag = gtk::TextTag::builder()
             .name("diff-replace")
-            .paragraph_background(style::fill_hex(DiffOp::Replace).unwrap_or("#bdddff"))
+            .paragraph_background(
+                style::fill_hex(DiffOp::Replace).unwrap_or_else(|| "#bdddff".to_string()),
+            )
             .build();
         tag_table.add(&tag);
     }
@@ -4219,7 +4227,9 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
     if tag_table.lookup("diff-delete").is_none() {
         let tag = gtk::TextTag::builder()
             .name("diff-delete")
-            .paragraph_background(style::fill_hex(DiffOp::Delete).unwrap_or("#d0ffa3"))
+            .paragraph_background(
+                style::fill_hex(DiffOp::Delete).unwrap_or_else(|| "#d0ffa3".to_string()),
+            )
             .build();
         tag_table.add(&tag);
     }
@@ -4238,7 +4248,7 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
     // that whitespace changes are visible, matching Python Meld behaviour.
     if tag_table.lookup("diff-inline").is_none() {
         let tag = gsv::Tag::new(Some("diff-inline"));
-        tag.set_background(Some(style::inline_hex()));
+        tag.set_background(Some(&style::inline_hex()));
         tag.set_draw_spaces(true);
         tag_table.add(&tag);
     }
@@ -4246,26 +4256,28 @@ fn ensure_diff_tags(tag_table: &gtk::TextTagTable) {
     // These use GtkSource.Tag with draw_spaces=true for whitespace visibility.
     if tag_table.lookup("diff-inline-delete").is_none() {
         let tag = gsv::Tag::new(Some("diff-inline-delete"));
-        tag.set_background(Some(style::inline_delete_hex()));
+        tag.set_background(Some(&style::inline_delete_hex()));
         tag.set_draw_spaces(true);
         tag_table.add(&tag);
     }
     if tag_table.lookup("diff-inline-insert").is_none() {
         let tag = gsv::Tag::new(Some("diff-inline-insert"));
-        tag.set_background(Some(style::inline_insert_hex()));
+        tag.set_background(Some(&style::inline_insert_hex()));
         tag.set_draw_spaces(true);
         tag_table.add(&tag);
     }
     if tag_table.lookup("diff-inline-replace").is_none() {
         let tag = gsv::Tag::new(Some("diff-inline-replace"));
-        tag.set_background(Some(style::inline_replace_hex()));
+        tag.set_background(Some(&style::inline_replace_hex()));
         tag.set_draw_spaces(true);
         tag_table.add(&tag);
     }
     if tag_table.lookup("diff-insert-marker").is_none() {
         let tag = gtk::TextTag::builder()
             .name("diff-insert-marker")
-            .paragraph_background(style::line_hex(DiffOp::Insert).unwrap_or("#a5ff4c"))
+            .paragraph_background(
+                style::line_hex(DiffOp::Insert).unwrap_or_else(|| "#a5ff4c".to_string()),
+            )
             .build();
         tag_table.add(&tag);
     }
@@ -4314,7 +4326,7 @@ fn refresh_diff_tags(tag_table: &gtk::TextTagTable) {
     ] {
         if let Some(tag) = tag_table.lookup(name) {
             if let Some(tag) = tag.downcast_ref::<gsv::Tag>() {
-                tag.set_background(Some(color));
+                tag.set_background(Some(&color));
             }
         }
     }

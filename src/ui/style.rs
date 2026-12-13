@@ -24,41 +24,92 @@
 //!
 //! All accessors are theme-aware: they return the dark variants when the GTK
 //! application is using a dark theme (see [`is_dark`]).
+//!
+//! Which palette is active is user-configurable (Preferences → Diff
+//! Colours): a built-in preset (Meld, GitHub, Solarized, High Contrast —
+//! defined in `config::settings`) or customised colours.  The resolved
+//! palettes are installed with [`set_diff_theme`]; the values above are
+//! the Meld preset, which remains the default and the fallback for
+//! invalid custom values.
+
+use std::sync::{Mutex, OnceLock};
 
 use libadwaita as adw;
 use sourceview5 as gsv;
 
+use crate::config::settings::{DiffColorPalette, MeldSettings};
 use crate::diff::dir_state::DirDiffState;
 use crate::diff::engine::DiffOp;
-use crate::utils::color::{alpha_tint, rgb_to_hex};
+use crate::utils::color::{alpha_tint, ensure_contrast, parse_hex_rgb, rgb_to_hex};
 
 /// An RGB colour with components in the `0.0..=1.0` range.
 pub type Rgb = (f64, f64, f64);
 
-// meld-base style scheme (light)
-const INSERT_FILL_LIGHT: Rgb = (0.8157, 1.0, 0.6392); // #d0ffa3
-const INSERT_LINE_LIGHT: Rgb = (0.6471, 1.0, 0.2980); // #a5ff4c
-const REPLACE_FILL_LIGHT: Rgb = (0.7412, 0.8667, 1.0); // #bdddff
-const REPLACE_LINE_LIGHT: Rgb = (0.3961, 0.6980, 1.0); // #65b2ff
-const CONFLICT_FILL_LIGHT: Rgb = (1.0, 0.6471, 0.6392); // #ffa5a3
-const CONFLICT_LINE_LIGHT: Rgb = (1.0, 0.3098, 0.2980); // #ff4f4c
-
-// meld-dark style scheme (dark)
-const INSERT_FILL_DARK: Rgb = (0.0706, 0.2196, 0.0235); // #123806
-const INSERT_LINE_DARK: Rgb = (0.1412, 0.3333, 0.0824); // #245515
-const REPLACE_FILL_DARK: Rgb = (0.0, 0.1961, 0.4); // #003266
-const REPLACE_LINE_DARK: Rgb = (0.0, 0.3255, 0.6510); // #0053a6
-const CONFLICT_FILL_DARK: Rgb = (0.4784, 0.1647, 0.1569); // #7a2a28
-const CONFLICT_LINE_DARK: Rgb = (0.6745, 0.2314, 0.2235); // #ac3b39
-
-/// Tint alpha for the current chunk in the light theme.
+/// Resolved diff-colour palettes (one per appearance) currently in effect.
 ///
-/// Mirrors `meld:current-chunk-highlight` in `meld-base.style-scheme.xml.in`.
-const CURRENT_CHUNK_ALPHA_LIGHT: f64 = 0.5;
-/// Tint alpha for the current chunk in the dark theme.
+/// The palette definitions live in `config::settings` (presets plus the
+/// user's customised colours); this module only holds the *resolved*
+/// pair, installed via [`set_diff_theme`] at startup and whenever
+/// settings are applied — the same global-state pattern as [`is_dark`],
+/// so the many draw callbacks that read colours need no settings handle.
+/// Until it is set, the Meld palettes apply.
+struct DiffThemeState {
+    light: DiffColorPalette,
+    dark: DiffColorPalette,
+}
+
+static DIFF_THEME: OnceLock<Mutex<DiffThemeState>> = OnceLock::new();
+
+fn diff_theme_state() -> &'static Mutex<DiffThemeState> {
+    DIFF_THEME.get_or_init(|| {
+        Mutex::new(DiffThemeState {
+            light: DiffColorPalette::meld_light(),
+            dark: DiffColorPalette::meld_dark(),
+        })
+    })
+}
+
+/// Install the diff colours resolved from `settings` (selected preset or
+/// custom colours, per appearance).
 ///
-/// Mirrors `meld:current-chunk-highlight` in `meld-dark.style-scheme.xml.in`.
-const CURRENT_CHUNK_ALPHA_DARK: f64 = 0.06;
+/// Call at startup and from every settings-apply path, before the
+/// `apply_settings` redraw so custom-drawn decorations and text tags
+/// pick the new colours up.
+pub fn set_diff_theme(settings: &MeldSettings) {
+    let light = settings.resolved_diff_colors(false);
+    let dark = settings.resolved_diff_colors(true);
+    let mut state = diff_theme_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.light = light;
+    state.dark = dark;
+}
+
+/// Run `f` against the palette for the current appearance.
+fn with_current_palette<R>(f: impl FnOnce(&DiffColorPalette) -> R) -> R {
+    let state = diff_theme_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(if is_dark() { &state.dark } else { &state.light })
+}
+
+/// The active colour for `key` (see `DIFF_COLOR_KEYS`), parsed to RGB.
+/// Unparseable values (hand-edited settings) fall back to the Meld
+/// palette's colour for the current appearance.
+fn active_rgb(key: &str) -> Rgb {
+    let dark = is_dark();
+    let hex =
+        with_current_palette(|palette| palette.get_color(key).unwrap_or_default().to_string());
+    if let Some(rgb) = parse_hex_rgb(&hex) {
+        return rgb;
+    }
+    let meld = if dark {
+        DiffColorPalette::meld_dark()
+    } else {
+        DiffColorPalette::meld_light()
+    };
+    parse_hex_rgb(meld.get_color(key).unwrap_or_default()).unwrap_or((0.0, 0.0, 0.0))
+}
 
 /// Whether the application is currently using a dark appearance.
 ///
@@ -94,32 +145,19 @@ pub fn apply_style_variant(variant: &str) {
 ///
 /// Returns `None` for [`DiffOp::Equal`], which has no highlight.
 pub fn fill_color(op: DiffOp) -> Option<Rgb> {
-    let dark = is_dark();
     match op {
         // Meld maps `delete` to the same colour as `insert` (see
         // `get_common_theme`), so deleted regions appear green too.
-        DiffOp::Insert | DiffOp::Delete => Some(if dark {
-            INSERT_FILL_DARK
-        } else {
-            INSERT_FILL_LIGHT
-        }),
-        DiffOp::Replace => Some(if dark {
-            REPLACE_FILL_DARK
-        } else {
-            REPLACE_FILL_LIGHT
-        }),
+        DiffOp::Insert | DiffOp::Delete => Some(active_rgb("insert_fill")),
+        DiffOp::Replace => Some(active_rgb("replace_fill")),
         DiffOp::Equal => None,
     }
 }
 
-/// Alpha of the white overlay used to mark the current chunk, matching Meld's
-/// `meld:current-chunk-highlight` style scheme entry.
+/// Alpha of the white overlay used to mark the current chunk, from the
+/// active palette (mirrors Meld's `meld:current-chunk-highlight`).
 pub fn current_chunk_highlight_alpha() -> f64 {
-    if is_dark() {
-        CURRENT_CHUNK_ALPHA_DARK
-    } else {
-        CURRENT_CHUNK_ALPHA_LIGHT
-    }
+    with_current_palette(|palette| palette.current_chunk_alpha_clamped())
 }
 
 /// Theme-aware fill tinted with the current-chunk overlay, flattened to an
@@ -137,18 +175,9 @@ pub fn current_chunk_fill_hex(op: DiffOp) -> Option<String> {
 ///
 /// Returns `None` for [`DiffOp::Equal`].
 pub fn line_color(op: DiffOp) -> Option<Rgb> {
-    let dark = is_dark();
     match op {
-        DiffOp::Insert | DiffOp::Delete => Some(if dark {
-            INSERT_LINE_DARK
-        } else {
-            INSERT_LINE_LIGHT
-        }),
-        DiffOp::Replace => Some(if dark {
-            REPLACE_LINE_DARK
-        } else {
-            REPLACE_LINE_LIGHT
-        }),
+        DiffOp::Insert | DiffOp::Delete => Some(active_rgb("insert_line")),
+        DiffOp::Replace => Some(active_rgb("replace_line")),
         DiffOp::Equal => None,
     }
 }
@@ -188,99 +217,80 @@ pub fn overview_processed_rgba() -> (f64, f64, f64, f64) {
 
 /// Conflict fill colour (3-way merge), theme-aware.
 pub fn conflict_fill() -> Rgb {
-    if is_dark() {
-        CONFLICT_FILL_DARK
-    } else {
-        CONFLICT_FILL_LIGHT
-    }
+    active_rgb("conflict_fill")
 }
 
 /// Conflict outline colour (3-way merge), theme-aware.
 pub fn conflict_line() -> Rgb {
-    if is_dark() {
-        CONFLICT_LINE_DARK
-    } else {
-        CONFLICT_LINE_LIGHT
-    }
+    active_rgb("conflict_line")
 }
 
 /// Hex string for the fill colour, suitable for a `GtkTextTag`
 /// `paragraph-background` property.  Returns `None` for [`DiffOp::Equal`].
-pub fn fill_hex(op: DiffOp) -> Option<&'static str> {
-    let dark = is_dark();
-    match op {
-        DiffOp::Insert | DiffOp::Delete => Some(if dark { "#123806" } else { "#d0ffa3" }),
-        DiffOp::Replace => Some(if dark { "#003266" } else { "#bdddff" }),
-        DiffOp::Equal => None,
-    }
+pub fn fill_hex(op: DiffOp) -> Option<String> {
+    fill_color(op).map(rgb_to_hex)
 }
 
 /// Line (saturated chunk-outline) colour as a CSS hex string.
-pub fn line_hex(op: DiffOp) -> Option<&'static str> {
-    let dark = is_dark();
-    match op {
-        DiffOp::Insert | DiffOp::Delete => Some(if dark { "#245515" } else { "#a5ff4c" }),
-        DiffOp::Replace => Some(if dark { "#0053a6" } else { "#65b2ff" }),
-        DiffOp::Equal => None,
-    }
+pub fn line_hex(op: DiffOp) -> Option<String> {
+    line_color(op).map(rgb_to_hex)
 }
 
 /// Hex string for the conflict fill colour.
-pub fn conflict_fill_hex() -> &'static str {
-    if is_dark() {
-        "#7a2a28"
-    } else {
-        "#ffa5a3"
-    }
+pub fn conflict_fill_hex() -> String {
+    rgb_to_hex(conflict_fill())
 }
 
 /// Foreground colour for a directory-comparison row state.
 ///
 /// `None` means "use the theme's default text colour" (identical/filtered
-/// rows). The values are chosen for contrast as text, unlike the chunk
-/// fill/line colours which are meant for backgrounds/outlines.
-pub fn dir_state_hex(state: DirDiffState) -> Option<&'static str> {
-    match state {
-        DirDiffState::New => Some(if is_dark() { "#7bd88f" } else { "#1b7f3b" }),
-        DirDiffState::Modified => Some(if is_dark() { "#7fb8ff" } else { "#1565c0" }),
-        DirDiffState::Missing | DirDiffState::Error => {
-            Some(if is_dark() { "#ff8a80" } else { "#c62828" })
-        }
-        DirDiffState::Same | DirDiffState::Filtered => None,
-    }
+/// rows). Derived from the active palette's line colours, adjusted with
+/// [`ensure_contrast`] to at least 4.5:1 against the window background
+/// so the text stays legible whatever the customised theme.
+pub fn dir_state_hex(state: DirDiffState) -> Option<String> {
+    let base = match state {
+        DirDiffState::New => line_color(DiffOp::Insert)?,
+        DirDiffState::Modified => line_color(DiffOp::Replace)?,
+        DirDiffState::Missing | DirDiffState::Error => conflict_line(),
+        DirDiffState::Same | DirDiffState::Filtered => return None,
+    };
+    Some(rgb_to_hex(ensure_contrast(
+        base,
+        theme_background_rgb(),
+        1.0,
+        4.5,
+    )))
 }
 
 /// Hex string for the `meld:inline` highlight (intra-line changes).
-pub fn inline_hex() -> &'static str {
-    if is_dark() {
-        "#24527e"
-    } else {
-        "#8ac2ff"
-    }
+pub fn inline_hex() -> String {
+    rgb_to_hex(active_rgb("inline"))
 }
 
-/// Hex strings for the differentiated inline tags (delete / insert / replace).
-pub fn inline_delete_hex() -> &'static str {
-    if is_dark() {
-        "#7a2828"
-    } else {
-        "#ff6666"
-    }
+/// Hex strings for the differentiated inline tags (delete / insert),
+/// derived by blending the conflict/insert line colour over the inline
+/// colour so they follow the active theme.
+pub fn inline_delete_hex() -> String {
+    rgb_to_hex(crate::utils::color::blend_over(
+        conflict_line(),
+        0.75,
+        active_rgb("inline"),
+    ))
 }
 
-pub fn inline_insert_hex() -> &'static str {
-    if is_dark() {
-        "#285728"
-    } else {
-        "#66ff66"
-    }
+pub fn inline_insert_hex() -> String {
+    rgb_to_hex(crate::utils::color::blend_over(
+        active_rgb("insert_line"),
+        0.75,
+        active_rgb("inline"),
+    ))
 }
 
 /// Hex string for the inline-replace tag.
 ///
 /// Meld uses a single `meld:inline` colour for all intra-line changes, so this
 /// intentionally matches [`inline_hex`].
-pub fn inline_replace_hex() -> &'static str {
+pub fn inline_replace_hex() -> String {
     inline_hex()
 }
 
