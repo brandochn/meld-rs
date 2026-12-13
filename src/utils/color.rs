@@ -118,6 +118,193 @@ pub fn ensure_contrast(
     mix(hi)
 }
 
+/// Adjust `fg` toward or away from `bg` so the contrast between them
+/// becomes approximately `target`.
+///
+/// When `fg` already contrasts more strongly than `target`, it is
+/// blended *toward* `bg` until the contrast reaches `target` — this is
+/// how a saturated base colour becomes a subtle edge colour.  When it
+/// contrasts less, [`ensure_contrast`] pushes it away from `bg` instead.
+/// A `target` of 1.0 or below leaves `fg` unchanged.
+pub fn attenuate_to_contrast(
+    fg: (f64, f64, f64),
+    bg: (f64, f64, f64),
+    target: f64,
+) -> (f64, f64, f64) {
+    let fg = clamp_rgb(fg);
+    let bg = clamp_rgb(bg);
+    if target <= 1.0 {
+        return fg;
+    }
+    if contrast_ratio(fg, bg) < target {
+        return ensure_contrast(fg, bg, 1.0, target);
+    }
+    // Binary search: `lo` still passes, `hi` does not.  mix(t) moves
+    // from `fg` (t=0) toward `bg` (t=1), so contrast decreases with t.
+    let mix = |t: f64| blend_over(fg, 1.0 - t, bg);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if contrast_ratio(mix(mid), bg) >= target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    mix(lo)
+}
+
+/// Blend strength of a base colour in its derived chunk fill, per
+/// appearance.  The dark value is stronger because the dark window
+/// background is much closer in luminance to a typical base colour, so
+/// a light-appearance blend would be nearly invisible there.
+pub const FILL_ALPHA_LIGHT: f64 = 0.32;
+pub const FILL_ALPHA_DARK: f64 = 0.40;
+
+/// Maximum WCAG relative luminance of a derived *dark* fill.
+///
+/// Dark pane text is not near-white: the meld-dark scheme inherits
+/// Solarized Dark, whose text (`#839496`, luminance ≈ 0.28) reaches
+/// only ~1.9:1 on the brightest fills a plain 0.40 blend produces.
+/// Capping fill luminance at 0.05 keeps such text at ≥ 3.3:1 — at
+/// least as readable as the hand-tuned fills this replaces (3.0:1 for
+/// the old conflict fill) — while the fill stays clearly visible
+/// against the background (≥ 1.4:1, plus the hue difference).  Light
+/// fills need no cap: their text is dark, so a brighter fill only
+/// helps.
+pub const FILL_MAX_LUMINANCE_DARK: f64 = 0.05;
+
+/// Derive the chunk fill (paragraph background) from a base colour by
+/// blending it over the window background.  In dark appearances the
+/// result is additionally darkened toward the background until its
+/// luminance reaches [`FILL_MAX_LUMINANCE_DARK`] (see there).
+pub fn fill_from_base(
+    base: (f64, f64, f64),
+    window_bg: (f64, f64, f64),
+    dark: bool,
+) -> (f64, f64, f64) {
+    let alpha = if dark {
+        FILL_ALPHA_DARK
+    } else {
+        FILL_ALPHA_LIGHT
+    };
+    let fill = blend_over(base, alpha, window_bg);
+    if !dark || relative_luminance(fill) <= FILL_MAX_LUMINANCE_DARK {
+        return fill;
+    }
+    // Binary search: `lo` is still too bright, `hi` is dark enough.
+    // mix(t) moves from `fill` (t=0) toward `window_bg` (t=1), so
+    // luminance decreases with t (unless the background itself is
+    // brighter than the cap, in which case this returns the
+    // background as a best effort).
+    let mix = |t: f64| blend_over(fill, 1.0 - t, window_bg);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if relative_luminance(mix(mid)) > FILL_MAX_LUMINANCE_DARK {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    mix(hi)
+}
+
+/// Derive the chunk edge (outline) colour from a base colour: the base
+/// attenuated (or pushed) to `target_contrast` against its own fill, so
+/// edges stay deliberately subtle while the base hue stays recognisable.
+pub fn edge_from_base(
+    base: (f64, f64, f64),
+    fill: (f64, f64, f64),
+    target_contrast: f64,
+) -> (f64, f64, f64) {
+    attenuate_to_contrast(base, fill, target_contrast)
+}
+
+/// Parse a hex colour such as `#rrggbb` (the leading `#` is optional, as
+/// is the shorthand `#rgb` form) into sRGB components in `0.0..=1.0`.
+/// Returns `None` for anything that is not valid hex of those shapes.
+pub fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let hex = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    let channel = |pair: &str| u8::from_str_radix(pair, 16).ok().map(|v| v as f64 / 255.0);
+    match hex.len() {
+        6 => Some((
+            channel(&hex[0..2])?,
+            channel(&hex[2..4])?,
+            channel(&hex[4..6])?,
+        )),
+        3 => {
+            // Shorthand: each digit is doubled (#abc == #aabbcc).
+            let expanded: String = hex.chars().flat_map(|c| [c, c]).collect();
+            parse_hex_rgb(&expanded)
+        }
+        _ => None,
+    }
+}
+
+/// Convert an HSL colour to sRGB.  `hue_degrees` wraps around the
+/// colour wheel, `saturation` and `lightness` are clamped to `0.0..=1.0`.
+/// Lightness 0.0 is black and 1.0 is white for every hue, which makes
+/// HSL handy for generating scaled colour ramps.
+pub fn hsl_to_rgb(hue_degrees: f64, saturation: f64, lightness: f64) -> (f64, f64, f64) {
+    let saturation = saturation.clamp(0.0, 1.0);
+    let lightness = lightness.clamp(0.0, 1.0);
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let hue = hue_degrees.rem_euclid(360.0) / 60.0;
+    let x = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+    let (r, g, b) = if hue < 1.0 {
+        (chroma, x, 0.0)
+    } else if hue < 2.0 {
+        (x, chroma, 0.0)
+    } else if hue < 3.0 {
+        (0.0, chroma, x)
+    } else if hue < 4.0 {
+        (0.0, x, chroma)
+    } else if hue < 5.0 {
+        (x, 0.0, chroma)
+    } else {
+        (chroma, 0.0, x)
+    };
+    let m = lightness - chroma / 2.0;
+    (r + m, g + m, b + m)
+}
+
+/// Number of columns in [`extended_palette`]'s grid (8 hues + greys).
+pub const EXTENDED_PALETTE_COLUMNS: usize = 9;
+
+/// An extended colour-palette ramp for the colour picker grid.
+///
+/// GTK's built-in dialog palette stops at fairly bright colours — its
+/// darkest chromatic row is still far lighter than the dark theme's
+/// background fills (e.g. `#123806`, `#003266`).  This ramp instead
+/// walks eight hues plus a grey column through nine lightness steps
+/// from near-white down to near-black, so every row stays usable as a
+/// subtle dark fill and the picker never runs out of dark range.
+/// Returned row-major: row 0 is the lightest, the last row the darkest.
+pub fn extended_palette() -> Vec<(f64, f64, f64)> {
+    const HUES: [f64; 8] = [0.0, 35.0, 60.0, 120.0, 180.0, 215.0, 275.0, 320.0];
+    const LIGHTNESS: [f64; 9] = [0.95, 0.85, 0.70, 0.55, 0.40, 0.27, 0.16, 0.08, 0.03];
+    let mut colors = Vec::with_capacity(HUES.len() * LIGHTNESS.len() + LIGHTNESS.len());
+    for &lightness in &LIGHTNESS {
+        // Darker steps get more saturation so the hue stays recognisable
+        // instead of collapsing to undifferentiated near-black.
+        let saturation = if lightness <= 0.27 { 0.80 } else { 0.65 };
+        for &hue in &HUES {
+            colors.push(hsl_to_rgb(hue, saturation, lightness));
+        }
+        // Grey column, anchored at pure white/black.
+        let grey = if lightness >= LIGHTNESS[0] {
+            1.0
+        } else if lightness <= *LIGHTNESS.last().unwrap() {
+            0.0
+        } else {
+            lightness
+        };
+        colors.push((grey, grey, grey));
+    }
+    colors
+}
+
 /// Format an RGB colour as `#rrggbb`, clamping and rounding each channel.
 pub fn rgb_to_hex(rgb: (f64, f64, f64)) -> String {
     let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -160,6 +347,89 @@ mod tests {
     #[test]
     fn rgb_to_hex_clamps_and_rounds() {
         assert_eq!(rgb_to_hex((-1.0, 2.0, 0.5)), "#00ff80");
+    }
+
+    #[test]
+    fn parse_hex_rgb_roundtrips_and_validates() {
+        assert_eq!(
+            parse_hex_rgb("#d0ffa3"),
+            Some((208.0 / 255.0, 1.0, 163.0 / 255.0))
+        );
+        assert_eq!(
+            parse_hex_rgb("003266"),
+            Some((0.0, 50.0 / 255.0, 102.0 / 255.0))
+        );
+        assert_eq!(parse_hex_rgb("#abc"), parse_hex_rgb("#aabbcc"));
+        assert_eq!(parse_hex_rgb("#xyzxyz"), None);
+        assert_eq!(parse_hex_rgb("#1234"), None);
+        assert_eq!(parse_hex_rgb(""), None);
+        // Round-trip through rgb_to_hex.
+        let rgb = parse_hex_rgb("#7a2a28").unwrap();
+        assert_eq!(rgb_to_hex(rgb), "#7a2a28");
+    }
+
+    #[test]
+    fn hsl_primaries_greys_and_dark_shades() {
+        assert_eq!(hsl_to_rgb(0.0, 1.0, 0.5), (1.0, 0.0, 0.0));
+        assert_eq!(hsl_to_rgb(120.0, 1.0, 0.5), (0.0, 1.0, 0.0));
+        assert_eq!(hsl_to_rgb(240.0, 1.0, 0.5), (0.0, 0.0, 1.0));
+        assert_eq!(hsl_to_rgb(200.0, 0.0, 0.4), (0.4, 0.4, 0.4));
+        assert_eq!(hsl_to_rgb(120.0, 1.0, 0.25), (0.0, 0.5, 0.0));
+        // Hue wraps, lightness endpoints are hue-independent.
+        assert_eq!(hsl_to_rgb(360.0, 1.0, 0.5), hsl_to_rgb(0.0, 1.0, 0.5));
+        assert_eq!(hsl_to_rgb(120.0, 0.8, 0.0), (0.0, 0.0, 0.0));
+        assert_eq!(hsl_to_rgb(120.0, 0.8, 1.0), (1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn extended_palette_reaches_dark_chromatic_colours() {
+        let palette = extended_palette();
+        assert_eq!(palette.len(), 81);
+        assert_eq!(palette.len() % EXTENDED_PALETTE_COLUMNS, 0);
+        // All distinct, in range, and round-tripping through hex.
+        let hexes: std::collections::HashSet<String> =
+            palette.iter().map(|&rgb| rgb_to_hex(rgb)).collect();
+        assert_eq!(hexes.len(), palette.len());
+        for &rgb in &palette {
+            for channel in [rgb.0, rgb.1, rgb.2] {
+                assert!((0.0..=1.0).contains(&channel), "{rgb:?}");
+            }
+        }
+        // Anchors: pure white and pure black are present (grey column).
+        assert!(palette.contains(&(1.0, 1.0, 1.0)));
+        assert!(palette.contains(&(0.0, 0.0, 0.0)));
+        // The grey column darkens monotonically down the rows.
+        let greys: Vec<f64> = palette
+            .chunks(EXTENDED_PALETTE_COLUMNS)
+            .map(|row| row[EXTENDED_PALETTE_COLUMNS - 1].0)
+            .collect();
+        assert!(
+            greys.windows(2).all(|pair| pair[0] > pair[1]),
+            "grey column not darkening: {greys:?}"
+        );
+        // Dark extension: the last two rows are chromatic colours much
+        // darker than GTK's stock palette bottom row — near-black, but
+        // with the hue still visible (channel spread stays above 0.03).
+        let dark_rows = &palette[palette.len() - 2 * EXTENDED_PALETTE_COLUMNS..];
+        for &rgb in dark_rows.iter().take(EXTENDED_PALETTE_COLUMNS - 1) {
+            let spread = rgb.0.max(rgb.1).max(rgb.2) - rgb.0.min(rgb.1).min(rgb.2);
+            assert!(spread > 0.03, "dark row colour {rgb:?} lost its hue");
+            assert!(
+                relative_luminance(rgb) < 0.02,
+                "dark row colour {rgb:?} is not actually dark"
+            );
+        }
+        // And the ramp as a whole gets darker row by row (mean luminance).
+        let row_means: Vec<f64> = palette
+            .chunks(EXTENDED_PALETTE_COLUMNS)
+            .map(|row| {
+                row.iter().map(|&rgb| relative_luminance(rgb)).sum::<f64>() / row.len() as f64
+            })
+            .collect();
+        assert!(
+            row_means.windows(2).all(|pair| pair[0] > pair[1]),
+            "palette rows not darkening: {row_means:?}"
+        );
     }
 
     #[test]
@@ -219,6 +489,108 @@ mod tests {
             "adjusted {adjusted:?}"
         );
         assert!(adjusted.0 < fg.0 && adjusted.1 < fg.1 && adjusted.2 < fg.2);
+    }
+
+    #[test]
+    fn attenuate_lowers_contrast_to_target_when_above() {
+        // Saturated green base on its pastel fill contrasts ~4:1; the
+        // edge derivation must soften it to the 1.5 target, staying
+        // between base and fill channel-wise.
+        let base = parse_hex_rgb("#1b7f3b").unwrap();
+        let fill = parse_hex_rgb("#b3d3bd").unwrap();
+        assert!(contrast_ratio(base, fill) > 2.0);
+        let edge = attenuate_to_contrast(base, fill, 1.5);
+        let ratio = contrast_ratio(edge, fill);
+        assert!((ratio - 1.5).abs() < 0.02, "edge contrast {ratio}");
+        for (e, b, f) in [
+            (edge.0, base.0, fill.0),
+            (edge.1, base.1, fill.1),
+            (edge.2, base.2, fill.2),
+        ] {
+            assert!(
+                e >= f.min(b) - 1e-9 && e <= f.max(b) + 1e-9,
+                "edge {e} outside base/fill range"
+            );
+        }
+    }
+
+    #[test]
+    fn attenuate_raises_contrast_to_target_when_below() {
+        // A base almost identical to its fill must be pushed away.
+        let fill = (0.5, 0.5, 0.5);
+        let base = (0.52, 0.52, 0.52);
+        let edge = attenuate_to_contrast(base, fill, 1.5);
+        assert!(
+            contrast_ratio(edge, fill) >= 1.49,
+            "edge {edge:?} only reaches {}",
+            contrast_ratio(edge, fill)
+        );
+        // Target 1.0 (or below) is a no-op.
+        assert_eq!(attenuate_to_contrast(base, fill, 1.0), base);
+        assert_eq!(attenuate_to_contrast(base, fill, 0.5), base);
+    }
+
+    #[test]
+    fn derived_fill_edge_and_directory_keep_text_readable() {
+        // For every preset base colour (light and dark), text on the
+        // derived fill must stay readable and the edge must sit at the
+        // requested contrast.  The dark text colour is Solarized
+        // Dark's `#839496` (inherited by meld-dark), *not* near-white:
+        // it is the binding constraint on dark fill brightness, hence
+        // the luminance cap in `fill_from_base`.
+        let light_bg = (0.9804, 0.9804, 0.9804);
+        let dark_bg = (0.1412, 0.1412, 0.1412);
+        let light_text = (0.0, 0.0, 0.0);
+        let dark_text = parse_hex_rgb("#839496").unwrap();
+        let bases: [&str; 24] = [
+            "#1b7f3b", "#1565c0", "#c62828", "#7bd88f", "#7fb8ff", "#ff8a80", "#1a7f37", "#0969da",
+            "#d1242f", "#3fb950", "#58a6ff", "#f85149", "#859900", "#268bd2", "#dc322f", "#a8bd3a",
+            "#4aa3df", "#e05a4f", "#066a00", "#0033cc", "#cc0000", "#4ade80", "#60a5fa", "#f87171",
+        ];
+        for (i, hex) in bases.iter().enumerate() {
+            let dark = i >= 3 && (i / 3) % 2 == 1;
+            let base = parse_hex_rgb(hex).unwrap();
+            let bg = if dark { dark_bg } else { light_bg };
+            let text = if dark { dark_text } else { light_text };
+            let fill = fill_from_base(base, bg, dark);
+            if dark {
+                assert!(
+                    relative_luminance(fill) <= FILL_MAX_LUMINANCE_DARK + 1e-9,
+                    "{hex} dark fill {fill:?} exceeds the luminance cap"
+                );
+            }
+            let text_ratio = contrast_ratio(text, fill);
+            // Light fills sit under near-black text (WCAG AA).  Dark
+            // fills sit under Solarized's mid-grey text, whose best
+            // possible contrast against the dark background is ~4.9;
+            // 3.0 matches the old hand-tuned conflict fill.
+            let min_text = if dark { 3.0 } else { 4.5 };
+            assert!(
+                text_ratio >= min_text,
+                "{hex} fill {fill:?} gives text contrast {text_ratio:.2} (< {min_text})"
+            );
+            let realised = contrast_ratio(fill, bg);
+            // Hue does most of the work (the original Meld light fills
+            // reach only ~1.09 by luminance); 1.3 keeps every derived
+            // fill clearly distinguishable from the background.
+            assert!(
+                realised >= 1.3,
+                "{hex} fill {fill:?} barely visible against bg ({realised:.2})"
+            );
+            let edge = edge_from_base(base, fill, 1.5);
+            let edge_ratio = contrast_ratio(edge, fill);
+            assert!(
+                (edge_ratio - 1.5).abs() < 0.05,
+                "{hex} edge contrast {edge_ratio:.2}, want ~1.5"
+            );
+            // Directory text derivation: base ensured to 4.5 against bg.
+            let dir = ensure_contrast(base, bg, 1.0, 4.5);
+            assert!(
+                contrast_ratio(dir, bg) >= 4.49,
+                "{hex} directory colour only reaches {:.2}",
+                contrast_ratio(dir, bg)
+            );
+        }
     }
 
     #[test]

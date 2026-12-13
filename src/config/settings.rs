@@ -30,6 +30,246 @@ pub struct FilterEntry {
     pub is_shell: bool,
 }
 
+/// One appearance's worth of diff colours (the light or the dark variant).
+///
+/// The stored colours are the three state *base* colours — `new`
+/// (inserted/deleted chunks, new files), `modified` (replaced chunks,
+/// modified files) and `missing` (conflict chunks, missing files) —
+/// plus the independent `inline` highlight colour.  Every other
+/// concrete highlight colour (chunk fill, chunk edge, the
+/// state-tinted inline tags, directory-row text) is *derived* from
+/// these at render time (see `crate::ui::style` and
+/// `crate::utils::color`), using the contrast settings on
+/// [`MeldSettings`].  Keeping the stored model to bases means there is
+/// exactly one place where each hue is defined, and the derived
+/// colours automatically respect the light and dark appearances.
+///
+/// Colours are stored as `#rrggbb` strings so the file stays hand-editable;
+/// invalid values fall back to the Meld palette when used (see
+/// `crate::ui::style`).  The field defaults exist for hand-edited or
+/// partially migrated files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DiffColorPalette {
+    /// Base colour for new/inserted content (green in the presets).
+    #[serde(default = "default_new_color")]
+    pub new_color: String,
+    /// Base colour for modified/replaced content (blue in the presets).
+    #[serde(default = "default_modified_color")]
+    pub modified_color: String,
+    /// Base colour for missing/conflict content (red in the presets).
+    #[serde(default = "default_missing_color")]
+    pub missing_color: String,
+    /// Colour of the inline-change highlight itself (the generic and
+    /// replace inline tags).  Unlike the three state colours above this
+    /// one is used as-is rather than as a derivation base, and it is
+    /// deliberately independent of `modified`: a preset's inline hue
+    /// (traditionally a blue) need not follow the modified hue.
+    /// Insert/delete inline tags blend their state's derived edge over
+    /// this colour (see `crate::ui::style`).
+    #[serde(default = "default_inline_color")]
+    pub inline_color: String,
+    /// White-overlay alpha (0.0..=1.0) marking the current chunk.
+    #[serde(default = "default_current_chunk_alpha")]
+    pub current_chunk_alpha: f64,
+}
+
+fn default_current_chunk_alpha() -> f64 {
+    0.4
+}
+fn default_new_color() -> String {
+    "#1b7f3b".into()
+}
+fn default_modified_color() -> String {
+    "#1565c0".into()
+}
+fn default_missing_color() -> String {
+    "#c62828".into()
+}
+fn default_inline_color() -> String {
+    "#8ac2ff".into()
+}
+
+/// Colour keys understood by [`DiffColorPalette::get_color`] /
+/// [`DiffColorPalette::set_color`], in preferences-dialog order.
+pub const DIFF_COLOR_KEYS: &[&str] = &["new", "modified", "missing", "inline"];
+
+impl DiffColorPalette {
+    /// The classic Meld light palette (`meld-base` colours).
+    pub fn meld_light() -> Self {
+        MELD_LIGHT_SPEC.to_palette()
+    }
+
+    /// The classic Meld dark palette (`meld-dark` colours).
+    pub fn meld_dark() -> Self {
+        MELD_DARK_SPEC.to_palette()
+    }
+
+    /// Colour value for `key` (one of [`DIFF_COLOR_KEYS`]), if recognised.
+    pub fn get_color(&self, key: &str) -> Option<&str> {
+        match key {
+            "new" => Some(&self.new_color),
+            "modified" => Some(&self.modified_color),
+            "missing" => Some(&self.missing_color),
+            "inline" => Some(&self.inline_color),
+            _ => None,
+        }
+    }
+
+    /// Set the colour for `key`; returns false for an unrecognised key.
+    pub fn set_color(&mut self, key: &str, hex: String) -> bool {
+        let field = match key {
+            "new" => &mut self.new_color,
+            "modified" => &mut self.modified_color,
+            "missing" => &mut self.missing_color,
+            "inline" => &mut self.inline_color,
+            _ => return false,
+        };
+        *field = hex;
+        true
+    }
+
+    /// `current_chunk_alpha`, clamped to `0.0..=1.0` (NaN counts as 0.0).
+    pub fn current_chunk_alpha_clamped(&self) -> f64 {
+        if self.current_chunk_alpha.is_finite() {
+            self.current_chunk_alpha.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+impl Default for DiffColorPalette {
+    /// Defaults to the Meld light palette.
+    fn default() -> Self {
+        Self::meld_light()
+    }
+}
+
+/// A palette as static strings, for `const` preset definitions.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffColorPaletteSpec {
+    pub new_color: &'static str,
+    pub modified_color: &'static str,
+    pub missing_color: &'static str,
+    pub inline_color: &'static str,
+    pub current_chunk_alpha: f64,
+}
+
+impl DiffColorPaletteSpec {
+    fn to_palette(self) -> DiffColorPalette {
+        DiffColorPalette {
+            new_color: self.new_color.to_string(),
+            modified_color: self.modified_color.to_string(),
+            missing_color: self.missing_color.to_string(),
+            inline_color: self.inline_color.to_string(),
+            current_chunk_alpha: self.current_chunk_alpha,
+        }
+    }
+}
+
+/// The Meld preset's base colours.  The light bases are saturated hues
+/// chosen so the derived pastel fills and 4.5:1 directory text come out
+/// close to the classic Meld look; the dark bases are the lightened
+/// counterparts that stay vivid on dark backgrounds.
+const MELD_LIGHT_SPEC: DiffColorPaletteSpec = DiffColorPaletteSpec {
+    new_color: "#1b7f3b",
+    modified_color: "#1565c0",
+    missing_color: "#c62828",
+    inline_color: "#8ac2ff",
+    current_chunk_alpha: 0.4,
+};
+
+const MELD_DARK_SPEC: DiffColorPaletteSpec = DiffColorPaletteSpec {
+    new_color: "#7bd88f",
+    modified_color: "#7fb8ff",
+    missing_color: "#ff8a80",
+    inline_color: "#24527e",
+    current_chunk_alpha: 0.12,
+};
+
+/// A built-in diff-colour theme: a light/dark palette pair following the
+/// Interface Style setting.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffColorPresetSpec {
+    /// Stable settings id (`"meld"`, `"github"`, …).
+    pub id: &'static str,
+    /// User-visible name (stored untranslated; callers translate).
+    pub name: &'static str,
+    pub light: DiffColorPaletteSpec,
+    pub dark: DiffColorPaletteSpec,
+}
+
+/// Built-in diff-colour themes.  Selecting one snapshots its palettes
+/// into the custom slots, so tweaking a colour afterwards (which marks
+/// the theme `"custom"`) starts from the selected preset.
+pub const DIFF_COLOR_PRESETS: &[DiffColorPresetSpec] = &[
+    DiffColorPresetSpec {
+        id: "meld",
+        name: "Meld",
+        light: MELD_LIGHT_SPEC,
+        dark: MELD_DARK_SPEC,
+    },
+    DiffColorPresetSpec {
+        id: "github",
+        name: "GitHub",
+        light: DiffColorPaletteSpec {
+            new_color: "#1a7f37",
+            modified_color: "#0969da",
+            missing_color: "#d1242f",
+            inline_color: "#a5d6ff",
+            current_chunk_alpha: 0.35,
+        },
+        dark: DiffColorPaletteSpec {
+            new_color: "#3fb950",
+            modified_color: "#58a6ff",
+            missing_color: "#f85149",
+            inline_color: "#214a7a",
+            current_chunk_alpha: 0.1,
+        },
+    },
+    DiffColorPresetSpec {
+        id: "solarized",
+        name: "Solarized",
+        light: DiffColorPaletteSpec {
+            new_color: "#859900",
+            modified_color: "#268bd2",
+            missing_color: "#dc322f",
+            inline_color: "#b9d7ea",
+            current_chunk_alpha: 0.35,
+        },
+        dark: DiffColorPaletteSpec {
+            new_color: "#a8bd3a",
+            modified_color: "#4aa3df",
+            missing_color: "#e05a4f",
+            inline_color: "#16405e",
+            current_chunk_alpha: 0.1,
+        },
+    },
+    DiffColorPresetSpec {
+        id: "high-contrast",
+        name: "High Contrast",
+        light: DiffColorPaletteSpec {
+            new_color: "#066a00",
+            modified_color: "#0033cc",
+            missing_color: "#cc0000",
+            inline_color: "#66a3ff",
+            current_chunk_alpha: 0.3,
+        },
+        dark: DiffColorPaletteSpec {
+            new_color: "#4ade80",
+            modified_color: "#60a5fa",
+            missing_color: "#f87171",
+            inline_color: "#1d4ed8",
+            current_chunk_alpha: 0.14,
+        },
+    },
+];
+
+/// Look up a built-in preset by id (`"custom"` is not a preset).
+pub fn diff_color_preset(id: &str) -> Option<&'static DiffColorPresetSpec> {
+    DIFF_COLOR_PRESETS.iter().find(|preset| preset.id == id)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeldSettings {
     // GtkSettings overrides
@@ -56,6 +296,33 @@ pub struct MeldSettings {
     pub highlight_syntax: bool,
     #[serde(default = "default_style_scheme")]
     pub style_scheme: String,
+    /// Diff colour theme: a preset id from [`DIFF_COLOR_PRESETS`]
+    /// (`"meld"` by default) or `"custom"` when the user tweaked
+    /// individual colours (see `diff_colors_light` / `diff_colors_dark`).
+    #[serde(default = "default_diff_color_theme")]
+    pub diff_color_theme: String,
+    /// Customisable diff colours for the light appearance.  Holds a
+    /// snapshot of the selected preset, edited in place once the theme
+    /// becomes `"custom"`.
+    #[serde(default = "default_diff_colors_light")]
+    pub diff_colors_light: DiffColorPalette,
+    /// Customisable diff colours for the dark appearance.
+    #[serde(default = "default_diff_colors_dark")]
+    pub diff_colors_dark: DiffColorPalette,
+    /// WCAG contrast ratio (1.0–3.0) every chunk edge is derived to
+    /// against its fill.  Deliberately low by default: edges are
+    /// decoration, so they stay subtle while the fills carry the
+    /// meaning.  Global (not per-appearance) because a contrast ratio
+    /// is appearance-independent — the derivation adapts to each
+    /// appearance's background.
+    #[serde(default = "default_diff_edge_contrast")]
+    pub diff_edge_contrast: f64,
+    /// WCAG contrast ratio (1.0–7.0) directory-row text colours are
+    /// derived to against the window background.  Defaults to the WCAG
+    /// AA text threshold (4.5:1), independently of the edge contrast,
+    /// so directory text stays legible even with very subtle edges.
+    #[serde(default = "default_diff_directory_contrast")]
+    pub diff_directory_contrast: f64,
     #[serde(default)]
     pub enable_space_drawer: bool,
     #[serde(default)]
@@ -146,6 +413,21 @@ fn default_style_variant() -> String {
 }
 fn default_style_scheme() -> String {
     "classic".into()
+}
+fn default_diff_color_theme() -> String {
+    "meld".into()
+}
+fn default_diff_colors_light() -> DiffColorPalette {
+    DiffColorPalette::meld_light()
+}
+fn default_diff_colors_dark() -> DiffColorPalette {
+    DiffColorPalette::meld_dark()
+}
+fn default_diff_edge_contrast() -> f64 {
+    1.5
+}
+fn default_diff_directory_contrast() -> f64 {
+    4.5
 }
 fn default_true() -> bool {
     true
@@ -284,6 +566,11 @@ impl Default for MeldSettings {
             show_line_numbers: false,
             highlight_syntax: false,
             style_scheme: "classic".into(),
+            diff_color_theme: "meld".into(),
+            diff_colors_light: DiffColorPalette::meld_light(),
+            diff_colors_dark: DiffColorPalette::meld_dark(),
+            diff_edge_contrast: default_diff_edge_contrast(),
+            diff_directory_contrast: default_diff_directory_contrast(),
             enable_space_drawer: false,
             wrap_mode: "none".into(),
             highlight_current_line: false,
@@ -333,6 +620,42 @@ pub enum PaneOrder {
     RemoteMergeLocal,
 }
 
+/// Migrate a settings file written with the former per-role colour
+/// model (`insert_fill`/`insert_line`/… plus `inline`) to the
+/// base-colour model: each state's former saturated *line* colour
+/// becomes its base colour, since those were the hues every derived
+/// colour came from, and the former `inline` colour carries over
+/// unchanged.  Files already in the new format (or without diff
+/// colours at all) are left untouched.
+fn migrate_diff_colors(value: &mut serde_json::Value) {
+    fn retitle(palette: &mut serde_json::Map<String, serde_json::Value>, from: &str, to: &str) {
+        if let Some(v) = palette.remove(from) {
+            palette.insert(to.to_string(), v);
+        }
+    }
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    for slot in ["diff_colors_light", "diff_colors_dark"] {
+        let Some(palette) = root
+            .get_mut(slot)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if !palette.contains_key("insert_line") {
+            continue;
+        }
+        retitle(palette, "insert_line", "new_color");
+        retitle(palette, "replace_line", "modified_color");
+        retitle(palette, "conflict_line", "missing_color");
+        retitle(palette, "inline", "inline_color");
+        for old in ["insert_fill", "replace_fill", "conflict_fill"] {
+            palette.remove(old);
+        }
+    }
+}
+
 impl MeldSettings {
     /// Resolve the 2-pane order for VC file comparisons.
     ///
@@ -357,6 +680,142 @@ impl MeldSettings {
             "local-merge-remote" => PaneOrder::LocalMergeRemote,
             _ => PaneOrder::RemoteMergeLocal,
         }
+    }
+
+    /// The diff colours to actually use for the given appearance: the
+    /// custom palettes when the theme is `"custom"`, otherwise the
+    /// selected preset's light/dark variant.  An unknown theme id falls
+    /// back to the Meld preset.
+    pub fn resolved_diff_colors(&self, dark: bool) -> DiffColorPalette {
+        if self.diff_color_theme == "custom" {
+            return if dark {
+                self.diff_colors_dark.clone()
+            } else {
+                self.diff_colors_light.clone()
+            };
+        }
+        let preset = diff_color_preset(&self.diff_color_theme)
+            .unwrap_or_else(|| diff_color_preset("meld").expect("meld preset exists"));
+        (if dark { &preset.dark } else { &preset.light }).to_palette()
+    }
+
+    /// Select a diff colour theme by preset id, snapshotting the preset's
+    /// palettes into the custom slots so later tweaks start from it.
+    /// `"custom"` keeps the current custom palettes as-is; unknown ids
+    /// are ignored.
+    pub fn set_diff_color_theme(&mut self, id: &str) {
+        if id == "custom" {
+            self.diff_color_theme = "custom".to_string();
+            return;
+        }
+        if let Some(preset) = diff_color_preset(id) {
+            self.diff_color_theme = preset.id.to_string();
+            self.diff_colors_light = preset.light.to_palette();
+            self.diff_colors_dark = preset.dark.to_palette();
+        }
+    }
+
+    /// Snapshot the currently selected preset (if any) into the custom
+    /// slots, in preparation for switching the theme to `"custom"`.
+    fn snapshot_preset_into_custom(&mut self) {
+        if self.diff_color_theme != "custom" {
+            if let Some(preset) = diff_color_preset(&self.diff_color_theme) {
+                self.diff_colors_light = preset.light.to_palette();
+                self.diff_colors_dark = preset.dark.to_palette();
+            }
+        }
+    }
+
+    /// Tune one colour of one appearance's palette.  Switching away from
+    /// a preset marks the theme `"custom"`, preserving the preset's
+    /// palettes for both appearances.  Unknown colour keys are ignored.
+    pub fn customize_diff_color(&mut self, dark: bool, key: &str, hex: String) {
+        if !DIFF_COLOR_KEYS.contains(&key) {
+            return;
+        }
+        self.snapshot_preset_into_custom();
+        let palette = if dark {
+            &mut self.diff_colors_dark
+        } else {
+            &mut self.diff_colors_light
+        };
+        palette.set_color(key, hex);
+        self.diff_color_theme = "custom".to_string();
+    }
+
+    /// Tune the current-chunk highlight alpha of one appearance; like
+    /// [`Self::customize_diff_color`], this marks the theme `"custom"`.
+    pub fn customize_current_chunk_alpha(&mut self, dark: bool, alpha: f64) {
+        self.snapshot_preset_into_custom();
+        let palette = if dark {
+            &mut self.diff_colors_dark
+        } else {
+            &mut self.diff_colors_light
+        };
+        palette.current_chunk_alpha = alpha.clamp(0.0, 1.0);
+        self.diff_color_theme = "custom".to_string();
+    }
+
+    /// Restore one appearance's palette to the selected preset's colours
+    /// (the Meld preset when the theme is `"custom"`).  Resetting while
+    /// custom also switches the theme back to that preset.
+    pub fn reset_diff_colors(&mut self, dark: bool) {
+        let preset_id = if self.diff_color_theme == "custom" {
+            "meld".to_string()
+        } else {
+            self.diff_color_theme.clone()
+        };
+        let Some(preset) = diff_color_preset(&preset_id) else {
+            return;
+        };
+        if dark {
+            self.diff_colors_dark = preset.dark.to_palette();
+        } else {
+            self.diff_colors_light = preset.light.to_palette();
+        }
+        if self.diff_color_theme == "custom" {
+            self.set_diff_color_theme(&preset_id);
+        }
+    }
+
+    /// Edge contrast clamped to `1.0..=3.0` (NaN counts as the default).
+    pub fn diff_edge_contrast_clamped(&self) -> f64 {
+        if self.diff_edge_contrast.is_finite() {
+            self.diff_edge_contrast.clamp(1.0, 3.0)
+        } else {
+            default_diff_edge_contrast()
+        }
+    }
+
+    /// Directory-text contrast clamped to `1.0..=7.0` (NaN counts as
+    /// the default).
+    pub fn diff_directory_contrast_clamped(&self) -> f64 {
+        if self.diff_directory_contrast.is_finite() {
+            self.diff_directory_contrast.clamp(1.0, 7.0)
+        } else {
+            default_diff_directory_contrast()
+        }
+    }
+
+    /// Set the edge contrast (clamped).  Unlike colour tweaks this does
+    /// not mark the theme `"custom"`: the contrasts are independent
+    /// preferences, not part of any preset.
+    pub fn set_diff_edge_contrast(&mut self, contrast: f64) {
+        self.diff_edge_contrast = if contrast.is_finite() {
+            contrast.clamp(1.0, 3.0)
+        } else {
+            default_diff_edge_contrast()
+        };
+    }
+
+    /// Set the directory-text contrast (clamped); see
+    /// [`Self::set_diff_edge_contrast`].
+    pub fn set_diff_directory_contrast(&mut self, contrast: f64) {
+        self.diff_directory_contrast = if contrast.is_finite() {
+            contrast.clamp(1.0, 7.0)
+        } else {
+            default_diff_directory_contrast()
+        };
     }
 
     /// Return only the enabled filename filter patterns as a `Vec<String>`.
@@ -402,7 +861,10 @@ impl MeldSettings {
     pub fn load() -> Result<Self, SettingsError> {
         let path = settings_path()?;
         if path.exists() {
-            let mut settings: Self = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            let mut value: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            migrate_diff_colors(&mut value);
+            let mut settings: Self = serde_json::from_value(value)?;
             // Migrate the legacy boolean dark-theme key to `style_variant`
             // (older meld-rs versions stored `prefer_dark_theme`).
             if settings.prefer_dark_theme && settings.style_variant == "default" {
@@ -543,6 +1005,192 @@ mod tests {
 
         s.text_filters[1].enabled = false;
         assert!(s.active_text_filter_regexes().is_empty());
+    }
+
+    #[test]
+    fn test_diff_color_defaults_are_meld() {
+        let s = MeldSettings::default();
+        assert_eq!(s.diff_color_theme, "meld");
+        assert_eq!(
+            s.resolved_diff_colors(false),
+            DiffColorPalette::meld_light()
+        );
+        assert_eq!(s.resolved_diff_colors(true), DiffColorPalette::meld_dark());
+        // Old settings files without the new keys still load (serde defaults).
+        let s2: MeldSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s2.diff_color_theme, "meld");
+        assert_eq!(s2.diff_colors_dark, DiffColorPalette::meld_dark());
+    }
+
+    #[test]
+    fn test_diff_color_preset_selection_snapshots_custom_slots() {
+        let mut s = MeldSettings::default();
+        s.set_diff_color_theme("github");
+        assert_eq!(s.diff_color_theme, "github");
+        let github = diff_color_preset("github").unwrap();
+        assert_eq!(s.diff_colors_light, github.light.to_palette());
+        assert_eq!(s.resolved_diff_colors(true), github.dark.to_palette());
+        // Unknown ids are ignored; "custom" keeps palettes untouched.
+        s.set_diff_color_theme("nope");
+        assert_eq!(s.diff_color_theme, "github");
+        s.set_diff_color_theme("custom");
+        assert_eq!(s.diff_color_theme, "custom");
+        assert_eq!(s.diff_colors_light, github.light.to_palette());
+        // Unknown theme ids in the file fall back to Meld when resolved.
+        s.diff_color_theme = "nope".into();
+        assert_eq!(
+            s.resolved_diff_colors(false),
+            DiffColorPalette::meld_light()
+        );
+    }
+
+    #[test]
+    fn test_customizing_a_colour_switches_to_custom_preserving_preset() {
+        let mut s = MeldSettings::default();
+        s.set_diff_color_theme("solarized");
+        s.customize_diff_color(false, "new", "#123456".into());
+        assert_eq!(s.diff_color_theme, "custom");
+        let solarized = diff_color_preset("solarized").unwrap();
+        let mut expected_light = solarized.light.to_palette();
+        expected_light.new_color = "#123456".into();
+        assert_eq!(s.diff_colors_light, expected_light);
+        // The dark variant keeps the untouched preset snapshot.
+        assert_eq!(s.diff_colors_dark, solarized.dark.to_palette());
+        assert_eq!(s.resolved_diff_colors(false), expected_light);
+        // Unknown keys do not switch themes or mutate anything.
+        let before = s.clone();
+        s.customize_diff_color(true, "bogus", "#000000".into());
+        assert_eq!(s.diff_color_theme, before.diff_color_theme);
+        assert_eq!(s.diff_colors_dark, before.diff_colors_dark);
+    }
+
+    #[test]
+    fn test_customizing_from_default_snapshots_meld() {
+        let mut s = MeldSettings::default();
+        s.customize_current_chunk_alpha(true, 0.25);
+        assert_eq!(s.diff_color_theme, "custom");
+        assert_eq!(s.diff_colors_light, DiffColorPalette::meld_light());
+        assert_eq!(s.diff_colors_dark.current_chunk_alpha, 0.25);
+    }
+
+    #[test]
+    fn test_reset_diff_colors_restores_preset_or_meld() {
+        let mut s = MeldSettings::default();
+        s.set_diff_color_theme("github");
+        s.customize_diff_color(false, "modified", "#000000".into());
+        // Resetting while custom returns to Meld (origin preset forgotten).
+        s.reset_diff_colors(false);
+        assert_eq!(s.diff_color_theme, "meld");
+        assert_eq!(s.diff_colors_light, DiffColorPalette::meld_light());
+        // Resetting a selected preset restores just that appearance.
+        s.set_diff_color_theme("github");
+        s.customize_diff_color(true, "missing", "#000000".into());
+        s.diff_color_theme = "github".into();
+        s.reset_diff_colors(true);
+        let github = diff_color_preset("github").unwrap();
+        assert_eq!(s.diff_colors_dark, github.dark.to_palette());
+    }
+
+    #[test]
+    fn test_all_preset_palettes_have_valid_hex_colours() {
+        for preset in DIFF_COLOR_PRESETS {
+            for palette in [preset.light.to_palette(), preset.dark.to_palette()] {
+                for key in DIFF_COLOR_KEYS {
+                    let hex = palette.get_color(key).unwrap();
+                    assert!(
+                        crate::utils::color::parse_hex_rgb(hex).is_some(),
+                        "{key}={hex} in preset {} is not a hex colour",
+                        preset.id
+                    );
+                }
+                assert!((0.0..=1.0).contains(&palette.current_chunk_alpha));
+            }
+        }
+    }
+
+    #[test]
+    fn test_diff_contrast_defaults_and_clamping() {
+        let mut s = MeldSettings::default();
+        assert_eq!(s.diff_edge_contrast_clamped(), 1.5);
+        assert_eq!(s.diff_directory_contrast_clamped(), 4.5);
+        // Old files without the keys load with the defaults.
+        let s2: MeldSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s2.diff_edge_contrast_clamped(), 1.5);
+        assert_eq!(s2.diff_directory_contrast_clamped(), 4.5);
+        // Setters clamp to their documented ranges.
+        s.set_diff_edge_contrast(99.0);
+        assert_eq!(s.diff_edge_contrast_clamped(), 3.0);
+        s.set_diff_edge_contrast(0.2);
+        assert_eq!(s.diff_edge_contrast_clamped(), 1.0);
+        s.set_diff_directory_contrast(42.0);
+        assert_eq!(s.diff_directory_contrast_clamped(), 7.0);
+        s.set_diff_directory_contrast(0.0);
+        assert_eq!(s.diff_directory_contrast_clamped(), 1.0);
+        // NaN falls back to the defaults.
+        s.set_diff_edge_contrast(f64::NAN);
+        assert_eq!(s.diff_edge_contrast_clamped(), 1.5);
+        s.set_diff_directory_contrast(f64::NAN);
+        assert_eq!(s.diff_directory_contrast_clamped(), 4.5);
+        // Hand-edited out-of-range values clamp on read.
+        s.diff_edge_contrast = 7.0;
+        assert_eq!(s.diff_edge_contrast_clamped(), 3.0);
+    }
+
+    #[test]
+    fn test_changing_contrast_does_not_mark_theme_custom() {
+        let mut s = MeldSettings::default();
+        s.set_diff_color_theme("github");
+        s.set_diff_edge_contrast(2.0);
+        s.set_diff_directory_contrast(6.0);
+        assert_eq!(s.diff_color_theme, "github");
+        // Contrasts survive preset switches untouched (they are not
+        // part of the presets).
+        s.set_diff_color_theme("solarized");
+        assert_eq!(s.diff_edge_contrast_clamped(), 2.0);
+        assert_eq!(s.diff_directory_contrast_clamped(), 6.0);
+    }
+
+    #[test]
+    fn test_migrate_old_diff_color_format() {
+        // A settings file in the former per-role format: the saturated
+        // line colours become the base colours.
+        let old = r##"{
+            "diff_color_theme": "custom",
+            "diff_colors_light": {
+                "insert_fill": "#dafbe1", "insert_line": "#1a7f37",
+                "replace_fill": "#ddf4ff", "replace_line": "#0969da",
+                "conflict_fill": "#ffebe9", "conflict_line": "#d1242f",
+                "inline": "#a5d6ff", "current_chunk_alpha": 0.45
+            },
+            "diff_colors_dark": {
+                "insert_fill": "#14261a", "insert_line": "#3fb950",
+                "replace_fill": "#102a43", "replace_line": "#58a6ff",
+                "conflict_fill": "#2d1414", "conflict_line": "#f85149",
+                "inline": "#214a7a", "current_chunk_alpha": 0.08
+            }
+        }"##;
+        let mut value: serde_json::Value = serde_json::from_str(old).unwrap();
+        migrate_diff_colors(&mut value);
+        let s: MeldSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(s.diff_colors_light.new_color, "#1a7f37");
+        assert_eq!(s.diff_colors_light.modified_color, "#0969da");
+        assert_eq!(s.diff_colors_light.missing_color, "#d1242f");
+        assert_eq!(s.diff_colors_light.inline_color, "#a5d6ff");
+        assert_eq!(s.diff_colors_light.current_chunk_alpha, 0.45);
+        assert_eq!(s.diff_colors_dark.new_color, "#3fb950");
+        assert_eq!(s.diff_colors_dark.modified_color, "#58a6ff");
+        assert_eq!(s.diff_colors_dark.missing_color, "#f85149");
+        assert_eq!(s.diff_colors_dark.inline_color, "#214a7a");
+        assert_eq!(s.diff_colors_dark.current_chunk_alpha, 0.08);
+        // New-format and colour-less files pass through unchanged.
+        let mut value: serde_json::Value =
+            serde_json::from_str(r##"{"diff_colors_light": {"new_color": "#010203"}}"##).unwrap();
+        migrate_diff_colors(&mut value);
+        let s: MeldSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(s.diff_colors_light.new_color, "#010203");
+        let mut value: serde_json::Value = serde_json::from_str("{}").unwrap();
+        migrate_diff_colors(&mut value);
+        let _ = serde_json::from_value::<MeldSettings>(value).unwrap();
     }
 
     #[test]
