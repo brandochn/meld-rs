@@ -24,6 +24,7 @@ use crate::ui::dnd::{files_from_drop_value, FileDropFallback};
 use crate::ui::new_diff_tab::DiffType;
 use crate::ui::tab_manager::TabLabel;
 use crate::ui::vc_view::VcView;
+use crate::utils::tab_title::{format_comparison_title, ComparisonKind};
 use crate::vc::{ConflictKind, Vc, VcFileStatus};
 
 /// The main application window.
@@ -763,7 +764,13 @@ impl MeldWindow {
                 return;
             };
             filediff.set_files(gfiles);
-            let label = create_closeable_tab_label("File Comparison", &self.notebook, &self.pages);
+            let label = create_comparison_tab_label(
+                gfiles,
+                ComparisonKind::File,
+                &tr!("File Comparison"),
+                &self.notebook,
+                &self.pages,
+            );
             append_registered_page(&self.notebook, &self.pages, filediff, &label.widget);
         }
     }
@@ -785,7 +792,13 @@ impl MeldWindow {
         if let Some(out) = output {
             filediff.set_merge_output_file(out);
         }
-        let label = create_closeable_tab_label("File Merge", &self.notebook, &self.pages);
+        let label = create_comparison_tab_label(
+            gfiles,
+            ComparisonKind::Merge,
+            &tr!("File Merge"),
+            &self.notebook,
+            &self.pages,
+        );
         append_registered_page(&self.notebook, &self.pages, filediff, &label.widget);
     }
 
@@ -1852,7 +1865,13 @@ fn open_comparison_in_notebook(
         if auto_compare {
             dirdiff.auto_compare();
         }
-        let label = create_closeable_tab_label("Directory Comparison", notebook, pages);
+        let label = create_comparison_tab_label(
+            gfiles,
+            ComparisonKind::Directory,
+            &tr!("Directory Comparison"),
+            notebook,
+            pages,
+        );
         append_registered_page(notebook, pages, Rc::new(dirdiff), &label.widget);
 
         // Save to recent history
@@ -1870,7 +1889,13 @@ fn open_comparison_in_notebook(
             return;
         };
         filediff.set_files(gfiles);
-        let label = create_closeable_tab_label("File Comparison", notebook, pages);
+        let label = create_comparison_tab_label(
+            gfiles,
+            ComparisonKind::File,
+            &tr!("File Comparison"),
+            notebook,
+            pages,
+        );
         append_registered_page(notebook, pages, filediff, &label.widget);
 
         // Save to recent history
@@ -2117,23 +2142,13 @@ fn handle_diff_request(
             if !gfiles.is_empty() {
                 fd.set_files(&gfiles);
             }
-            let label = if gfiles.len() <= 1 {
-                "File Comparison".to_string()
-            } else {
-                let names: Vec<String> = gfiles
-                    .iter()
-                    .filter_map(|f| {
-                        f.path()
-                            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    })
-                    .collect();
-                if names.len() >= 2 {
-                    format!("{} vs {}", names[0], names[1])
-                } else {
-                    "File Comparison".to_string()
-                }
-            };
-            let lbl = create_closeable_tab_label(&label, notebook, pages);
+            let lbl = create_comparison_tab_label(
+                &gfiles,
+                ComparisonKind::File,
+                &tr!("File Comparison"),
+                notebook,
+                pages,
+            );
             append_registered_page(notebook, pages, fd, &lbl.widget);
             let paths: Vec<String> = gfiles
                 .iter()
@@ -2158,23 +2173,13 @@ fn handle_diff_request(
                     dd.auto_compare();
                 }
             }
-            let label = if gfiles.len() <= 1 {
-                "Directory Comparison".to_string()
-            } else {
-                let names: Vec<String> = gfiles
-                    .iter()
-                    .filter_map(|f| {
-                        f.path()
-                            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    })
-                    .collect();
-                if names.len() >= 2 {
-                    format!("{} vs {}", names[0], names[1])
-                } else {
-                    "Directory Comparison".to_string()
-                }
-            };
-            let lbl = create_closeable_tab_label(&label, notebook, pages);
+            let lbl = create_comparison_tab_label(
+                &gfiles,
+                ComparisonKind::Directory,
+                &tr!("Directory Comparison"),
+                notebook,
+                pages,
+            );
             append_registered_page(notebook, pages, Rc::new(dd), &lbl.widget);
             let paths: Vec<String> = gfiles
                 .iter()
@@ -2301,6 +2306,42 @@ fn create_closeable_tab_label(
     pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
 ) -> TabLabel {
     let label = TabLabel::new(text);
+    wire_tab_label_close(&label, notebook, pages);
+    label
+}
+
+/// Build a tab label for a comparison, falling back to a static translated
+/// label when the paths cannot be formatted usefully.
+fn create_comparison_tab_label(
+    gfiles: &[gio::File],
+    kind: ComparisonKind,
+    fallback_text: &str,
+    notebook: &gtk::Notebook,
+    pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
+) -> TabLabel {
+    let paths: Vec<PathBuf> = gfiles.iter().filter_map(|file| file.path()).collect();
+    let label = match format_comparison_title(&paths, kind) {
+        Some(formatted) => {
+            let label = TabLabel::new_dynamic(&formatted.title);
+            let icon = match formatted.kind {
+                ComparisonKind::Directory => "folder-symbolic",
+                ComparisonKind::File | ComparisonKind::Merge => "text-x-generic-symbolic",
+            };
+            label.set_icon_name(Some(icon));
+            label.set_tooltip(Some(&formatted.tooltip));
+            label
+        }
+        None => TabLabel::new_dynamic(fallback_text),
+    };
+    wire_tab_label_close(&label, notebook, pages);
+    label
+}
+
+fn wire_tab_label_close(
+    label: &TabLabel,
+    notebook: &gtk::Notebook,
+    pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
+) {
     let nb = notebook.clone();
     let p = Rc::clone(pages);
     let label_widget = label.widget.clone();
@@ -2329,8 +2370,6 @@ fn create_closeable_tab_label(
             }
         }
     });
-
-    label
 }
 
 /// Save a comparison to the recent history.
