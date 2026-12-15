@@ -6,6 +6,7 @@ pub mod color;
 pub mod encoding;
 pub mod external;
 pub mod file_utils;
+pub mod tab_title;
 pub mod text_filter;
 
 #[cfg(feature = "gui")]
