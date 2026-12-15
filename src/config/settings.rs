@@ -38,11 +38,13 @@ pub struct FilterEntry {
 /// plus the independent `inline` highlight colour.  Every other
 /// concrete highlight colour (chunk fill, chunk edge, the
 /// state-tinted inline tags, directory-row text) is *derived* from
-/// these at render time (see `crate::ui::style` and
-/// `crate::utils::color`), using the contrast settings on
-/// [`MeldSettings`].  Keeping the stored model to bases means there is
-/// exactly one place where each hue is defined, and the derived
-/// colours automatically respect the light and dark appearances.
+/// these once, when the theme is installed (see `set_diff_theme` in
+/// `crate::ui::style` and `crate::utils::color`), using the contrast
+/// settings on [`MeldSettings`], and precomputed per appearance so
+/// draw callbacks never re-derive them.  Keeping the stored model to
+/// bases means there is exactly one place where each hue is defined,
+/// and the derived colours automatically respect the light and dark
+/// appearances.
 ///
 /// Colours are stored as `#rrggbb` strings so the file stays hand-editable;
 /// invalid values fall back to the Meld palette when used (see
