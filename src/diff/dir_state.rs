@@ -6,9 +6,9 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use regex::bytes::Regex;
 
@@ -268,6 +268,66 @@ pub fn toggle_filter_state(
     } else {
         f.remove(&state);
     }
+}
+
+/// Remembered expand/collapse state for directory rows, keyed by relative path.
+///
+/// Rows without an explicitly remembered value fall back to the caller's
+/// default (for example, the changed-subtree auto-expand flag).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpansionState {
+    states: HashMap<PathBuf, bool>,
+}
+
+impl ExpansionState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the explicit expanded/collapsed state for `path`.
+    pub fn set(&mut self, path: PathBuf, expanded: bool) {
+        self.states.insert(path, expanded);
+    }
+
+    /// Return the remembered state for `path`, if any.
+    pub fn get(&self, path: &Path) -> Option<bool> {
+        self.states.get(path).copied()
+    }
+
+    /// Resolve whether `path` should be expanded, using `default_expand` when
+    /// no explicit state has been remembered.
+    pub fn resolve(&self, path: &Path, default_expand: bool) -> bool {
+        self.states.get(path).copied().unwrap_or(default_expand)
+    }
+
+    /// Forget all remembered expansion state (used when the folder pair changes).
+    pub fn clear(&mut self) {
+        self.states.clear();
+    }
+}
+
+/// Resolve a tree row's relative path under a pane's root folder, returning it
+/// only when it points to an existing regular file.
+pub fn resolve_pane_file(root: &Path, relative: Option<&Path>) -> Option<PathBuf> {
+    let relative = relative?;
+    let candidate = root.join(relative);
+    candidate.is_file().then_some(candidate)
+}
+
+/// Resolve a compare pair from the selected relative paths of the left and
+/// right panes. Returns `None` unless both roots exist and both selections are
+/// existing regular files.
+pub fn resolve_compare_pair(
+    folders: &[PathBuf],
+    left_relative: Option<&Path>,
+    right_relative: Option<&Path>,
+) -> Option<(PathBuf, PathBuf)> {
+    if folders.len() < 2 {
+        return None;
+    }
+    let left = resolve_pane_file(&folders[0], left_relative)?;
+    let right = resolve_pane_file(&folders[1], right_relative)?;
+    Some((left, right))
 }
 
 /// Compiled filename filters applied while scanning a directory comparison.
@@ -771,5 +831,107 @@ mod tests {
         settings.filename_filters[2].enabled = false;
         let after = FilenameFilters::from_settings(&settings).fingerprint();
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn expansion_state_prefers_saved_value_over_default() {
+        let mut state = ExpansionState::new();
+        let src = PathBuf::from("src");
+        state.set(src.clone(), false);
+
+        assert_eq!(state.get(&src), Some(false));
+        assert!(!state.resolve(&src, true));
+        assert!(state.resolve(Path::new("other"), true));
+        assert!(!state.resolve(Path::new("other"), false));
+    }
+
+    #[test]
+    fn expansion_state_keeps_descendant_state_independently() {
+        let mut state = ExpansionState::new();
+        let src = PathBuf::from("src");
+        let ui = PathBuf::from("src/ui");
+        state.set(src.clone(), false);
+        state.set(ui.clone(), true);
+
+        assert!(!state.resolve(&src, true));
+        assert!(state.resolve(&ui, false));
+
+        state.clear();
+        assert_eq!(state.get(&src), None);
+        assert_eq!(state.get(&ui), None);
+    }
+
+    #[test]
+    fn resolve_compare_pair_accepts_different_names_and_subpaths() {
+        let dir_a = std::env::temp_dir().join(format!(
+            "meld_rs_dir_state_compare_{}_a",
+            std::process::id()
+        ));
+        let dir_b = std::env::temp_dir().join(format!(
+            "meld_rs_dir_state_compare_{}_b",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+        std::fs::create_dir_all(dir_a.join("abc")).unwrap();
+        std::fs::create_dir_all(dir_b.join("abc").join("backup")).unwrap();
+        let left_file = dir_a.join("abc").join("file1.txt");
+        let right_same_name = dir_b.join("abc").join("file1.txt");
+        let right_backup = dir_b.join("abc").join("file1.txt.backup-2026-12-09");
+        let right_nested = dir_b.join("abc").join("backup").join("file1.txt");
+        std::fs::write(&left_file, b"left").unwrap();
+        std::fs::write(&right_same_name, b"same").unwrap();
+        std::fs::write(&right_backup, b"backup").unwrap();
+        std::fs::write(&right_nested, b"nested").unwrap();
+
+        let folders = vec![dir_a.clone(), dir_b.clone()];
+        let same_name = resolve_compare_pair(
+            &folders,
+            Some(Path::new("abc/file1.txt")),
+            Some(Path::new("abc/file1.txt")),
+        );
+        assert_eq!(same_name, Some((left_file.clone(), right_same_name)));
+
+        let differing_name = resolve_compare_pair(
+            &folders,
+            Some(Path::new("abc/file1.txt")),
+            Some(Path::new("abc/file1.txt.backup-2026-12-09")),
+        );
+        assert_eq!(differing_name, Some((left_file.clone(), right_backup)));
+
+        let nested = resolve_compare_pair(
+            &folders,
+            Some(Path::new("abc/file1.txt")),
+            Some(Path::new("abc/backup/file1.txt")),
+        );
+        assert_eq!(nested, Some((left_file, right_nested)));
+
+        assert_eq!(
+            resolve_compare_pair(&folders, None, Some(Path::new("abc/file1.txt"))),
+            None
+        );
+        assert_eq!(
+            resolve_compare_pair(&folders, Some(Path::new("abc")), Some(Path::new("abc"))),
+            None
+        );
+        assert_eq!(
+            resolve_compare_pair(
+                &folders,
+                Some(Path::new("abc/missing.txt")),
+                Some(Path::new("abc/file1.txt")),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_compare_pair(
+                &folders[..1],
+                Some(Path::new("abc/file1.txt")),
+                Some(Path::new("abc/file1.txt")),
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }
