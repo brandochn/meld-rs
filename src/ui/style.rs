@@ -48,7 +48,7 @@ use crate::diff::dir_state::DirDiffState;
 use crate::diff::engine::DiffOp;
 use crate::utils::color::{
     alpha_tint, blend_over, edge_from_base, ensure_contrast, fill_from_base, parse_hex_rgb,
-    rgb_to_hex,
+    rgb_to_hex, INLINE_STATE_BLEND,
 };
 
 /// An RGB colour with components in the `0.0..=1.0` range.
@@ -308,13 +308,6 @@ pub fn dir_state_hex(state: DirDiffState) -> Option<String> {
         target,
     )))
 }
-
-/// Blend strength of a state's derived edge over the inline colour
-/// for the differentiated inline tags.  Tuned so text on the result
-/// stays at WCAG AA contrast for every preset in both appearances
-/// (0.75 let the brightest dark bases drop to ~4.2:1; 0.6 keeps the
-/// worst case above 4.5:1).
-const INLINE_STATE_BLEND: f64 = 0.6;
 
 /// Hex string for the `meld:inline` highlight (intra-line changes):
 /// the configured inline colour, used as-is.  It is deliberately

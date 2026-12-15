@@ -174,6 +174,18 @@ pub const FILL_ALPHA_DARK: f64 = 0.40;
 /// helps.
 pub const FILL_MAX_LUMINANCE_DARK: f64 = 0.05;
 
+/// Blend strength of a state's derived edge over the inline colour for
+/// the differentiated inline tags (`inline_insert_hex` /
+/// `inline_delete_hex` in `ui::style`).  Against black text on light
+/// backgrounds and white text on dark backgrounds, the blended tags
+/// stay above WCAG AA contrast (4.5:1) for every preset in both
+/// appearances; `inline_tag_text_stays_at_wcag_aa` in the tests below
+/// asserts that guarantee.  Schemes whose dark text is mid-grey instead
+/// of near-white (meld-dark's Solarized `#93a1a1`) reach only ~2.7:1 on
+/// the darkest dark-appearance tags — a pre-existing limitation of the
+/// meld-dark inline colours, not specific to this blend.
+pub const INLINE_STATE_BLEND: f64 = 0.6;
+
 /// Derive the chunk fill (paragraph background) from a base colour by
 /// blending it over the window background.  In dark appearances the
 /// result is additionally darkened toward the background until its
@@ -328,6 +340,7 @@ pub fn rgb_to_hex(rgb: (f64, f64, f64)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::settings::{diff_color_preset, DIFF_COLOR_PRESETS};
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -611,48 +624,113 @@ mod tests {
 
     #[test]
     fn gutter_icon_colours_pass_on_every_theme_fill() {
-        // Every fill a gutter icon can sit on: both chunk fills in both
-        // themes, their current-chunk tints, the transparent gutter's
-        // theme background (zero-span chunks), and each of those with the
-        // pressed-state overlays (white wash, then black button wash)
-        // already painted underneath the icon.
-        let insert_light = (0.8157, 1.0, 0.6392);
-        let replace_light = (0.7412, 0.8667, 1.0);
-        let insert_dark = (0.0706, 0.2196, 0.0235);
-        let replace_dark = (0.0, 0.1961, 0.4);
-        let mut backgrounds = vec![
-            insert_light,
-            replace_light,
-            insert_dark,
-            replace_dark,
-            alpha_tint(insert_light, 0.5),
-            alpha_tint(replace_light, 0.5),
-            alpha_tint(insert_dark, 0.06),
-            alpha_tint(replace_dark, 0.06),
-            (0.98, 0.98, 0.98), // light window background
-            (
-                0x24 as f64 / 255.0,
-                0x24 as f64 / 255.0,
-                0x24 as f64 / 255.0,
-            ), // dark
-        ];
-        let pressed_backgrounds: Vec<_> = backgrounds
-            .iter()
-            .map(|&bg| blend_over((0.0, 0.0, 0.0), 0.12, blend_over((1.0, 1.0, 1.0), 0.25, bg)))
-            .collect();
-        backgrounds.extend(pressed_backgrounds);
+        // Every fill a gutter icon can sit on, derived from the default
+        // (Meld) preset exactly as `ui::style` derives it: the chunk
+        // fills (new / modified / missing) in both appearances, their
+        // current-chunk tints at the preset's alpha (0.4 light / 0.12
+        // dark), and the transparent gutter's theme background
+        // (zero-span chunks).  The fixtures are computed from the preset
+        // via `fill_from_base` rather than hard-coded, so they cannot
+        // drift from the shipped derived palette the way the previous
+        // hand-tuned fills (`#d0ffa3` at 0.5, `#123806` at 0.06) did.
+        let meld = diff_color_preset("meld").expect("meld preset exists");
+        let mut backgrounds = Vec::new();
+        for dark in [false, true] {
+            let spec = if dark { &meld.dark } else { &meld.light };
+            // libadwaita window backgrounds, as in
+            // `style::theme_background_rgb`.
+            let window_bg = if dark {
+                parse_hex_rgb("#242424").unwrap()
+            } else {
+                parse_hex_rgb("#fafafa").unwrap()
+            };
+            for base_hex in [spec.new_color, spec.modified_color, spec.missing_color] {
+                let fill = fill_from_base(parse_hex_rgb(base_hex).unwrap(), window_bg, dark);
+                backgrounds.push(fill);
+                backgrounds.push(alpha_tint(fill, spec.current_chunk_alpha));
+            }
+            backgrounds.push(window_bg);
+        }
 
         // Desired gutter icon colours: arrow, delete (×), insert (+).
         let desired = [(0.2, 0.2, 0.2), (0.55, 0.15, 0.15), (0.15, 0.45, 0.15)];
-        for bg in backgrounds {
-            for fg in desired {
-                // Idle, hovered and pressed icon alphas used by the gutter.
-                for alpha in [0.55, 0.85, 0.95] {
+        for &raw_bg in &backgrounds {
+            // Icon alpha and button washes are paired exactly as in
+            // `draw_chunk_action`: idle draws at 0.55 with no wash, hover
+            // at 0.85 over a black 0.06 wash, and pressed at 0.95 over a
+            // white 0.25 wash under a black 0.12 wash.  Pairing matters:
+            // a mid-luminance washed background cannot reach 3:1 at the
+            // idle alpha at all (`ensure_contrast`'s best effort there
+            // is ~2.7:1), but that combination never occurs — pressed
+            // icons draw at 0.95.
+            let states = [
+                (0.55, raw_bg),
+                (0.85, blend_over((0.0, 0.0, 0.0), 0.06, raw_bg)),
+                (
+                    0.95,
+                    blend_over(
+                        (0.0, 0.0, 0.0),
+                        0.12,
+                        blend_over((1.0, 1.0, 1.0), 0.25, raw_bg),
+                    ),
+                ),
+            ];
+            for (alpha, bg) in states {
+                for fg in desired {
                     let adjusted = ensure_contrast(fg, bg, alpha, 3.0);
                     let ratio = contrast_ratio(blend_over(adjusted, alpha, bg), bg);
                     assert!(
                         ratio >= 2.99,
                         "fg {fg:?} at alpha {alpha} on bg {bg:?} only reaches {ratio} (adjusted {adjusted:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inline_tag_text_stays_at_wcag_aa() {
+        // Backs the WCAG AA claim on `INLINE_STATE_BLEND`: for every
+        // preset in both appearances, text on the inline tag backgrounds
+        // must reach 4.5:1.  The backgrounds replicate `ui::style`: the
+        // raw inline colour, plus the insert/delete tags — the state's
+        // derived edge (at the default edge contrast of 1.5) blended
+        // over the inline colour at `INLINE_STATE_BLEND`.  Text is
+        // black on light backgrounds and white on dark ones, as
+        // documented on the constant.  (meld-dark's Solarized mid-grey
+        // text `#93a1a1` reaches only ~2.7:1 on the darkest dark tags;
+        // that limitation is pre-existing — see the constant.)
+        for preset in DIFF_COLOR_PRESETS {
+            for dark in [false, true] {
+                let spec = if dark { &preset.dark } else { &preset.light };
+                let window_bg = if dark {
+                    parse_hex_rgb("#242424").unwrap()
+                } else {
+                    parse_hex_rgb("#fafafa").unwrap()
+                };
+                let text = if dark {
+                    (1.0, 1.0, 1.0)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let inline = parse_hex_rgb(spec.inline_color).unwrap();
+                let mut tags = vec![("inline", inline)];
+                for (name, base_hex) in [
+                    ("inline-insert", spec.new_color),
+                    ("inline-delete", spec.missing_color),
+                ] {
+                    let base = parse_hex_rgb(base_hex).unwrap();
+                    let fill = fill_from_base(base, window_bg, dark);
+                    let edge = edge_from_base(base, fill, 1.5);
+                    tags.push((name, blend_over(edge, INLINE_STATE_BLEND, inline)));
+                }
+                for (name, tag_bg) in tags {
+                    let ratio = contrast_ratio(text, tag_bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{} {} {name} tag {tag_bg:?} gives text contrast {ratio:.2} (< 4.5)",
+                        preset.id,
+                        if dark { "dark" } else { "light" },
                     );
                 }
             }
