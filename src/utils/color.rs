@@ -223,9 +223,18 @@ pub fn edge_from_base(
 
 /// Parse a hex colour such as `#rrggbb` (the leading `#` is optional, as
 /// is the shorthand `#rgb` form) into sRGB components in `0.0..=1.0`.
-/// Returns `None` for anything that is not valid hex of those shapes.
+/// Returns `None` for anything that is not valid hex of those shapes,
+/// including non-ASCII input (e.g. a hand-edited settings value), so
+/// callers can fall back instead of panicking on a bad settings file.
 pub fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     let hex = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    // The 3/6-byte slicing below assumes every byte index is a char
+    // boundary, which only holds for ASCII — reject anything else up
+    // front.  (A 6-byte string like "aébcd" or a 3-byte "€" reaching
+    // the shorthand expansion would otherwise panic mid-slice.)
+    if !hex.is_ascii() {
+        return None;
+    }
     let channel = |pair: &str| u8::from_str_radix(pair, 16).ok().map(|v| v as f64 / 255.0);
     match hex.len() {
         6 => Some((
@@ -363,6 +372,13 @@ mod tests {
         assert_eq!(parse_hex_rgb("#xyzxyz"), None);
         assert_eq!(parse_hex_rgb("#1234"), None);
         assert_eq!(parse_hex_rgb(""), None);
+        // Non-ASCII input must be rejected, not panic on a byte-index
+        // slice: "aébcd" is 6 bytes, "€" is 3 bytes (the shorthand
+        // length, whose expansion used to slice inside the character).
+        assert_eq!(parse_hex_rgb("aébcd"), None);
+        assert_eq!(parse_hex_rgb("#aébcd"), None);
+        assert_eq!(parse_hex_rgb("€"), None);
+        assert_eq!(parse_hex_rgb("ééé"), None);
         // Round-trip through rgb_to_hex.
         let rgb = parse_hex_rgb("#7a2a28").unwrap();
         assert_eq!(rgb_to_hex(rgb), "#7a2a28");
