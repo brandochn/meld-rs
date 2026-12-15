@@ -254,10 +254,38 @@ compatibility goals of this project.
 
 ## Contributing
 
-Contributions are welcome. Please ensure your code:
-- Passes `cargo fmt` and `cargo clippy`
-- Passes `cargo test --no-default-features`
-- Includes tests for new functionality
-- Follows the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the
+full development setup, coding conventions, translation workflow and review
+process.
 
-See `scripts/test.sh` for a quick test runner.
+### Quick start
+
+1. Fork the repository and create a topic branch from `main` (never commit or
+   push directly to `main`):
+
+   ```bash
+   git switch main
+   git fetch upstream
+   git merge --ff-only upstream/main
+   git switch -c feat/my-change
+   ```
+
+2. Make your changes and add tests for new functionality.
+3. Run the local checks:
+
+   ```bash
+   cargo fmt --all -- --check
+   cargo clippy --no-default-features --all-targets
+   cargo test --no-default-features
+   ```
+
+4. Push your branch and open a pull request against `main`. All required CI
+   checks must pass before it can be merged.
+
+We follow a **feature branch strategy**: every change is developed on its own
+branch created from `main` and merged back through a pull request. `main` is
+protected, direct pushes are blocked, and merges require the CI checks to pass.
+See `scripts/setup-branch-protection.sh` for the exact repository rule.
+
+Please follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
+and keep `po/*.po` catalogs untouched (see [po/README.md](po/README.md)).
