@@ -1833,18 +1833,49 @@ fn attach_dir_open_callback(
     let window = window.downgrade();
     let pages = Rc::downgrade(pages);
     let settings = settings.clone();
-    dirdiff.set_open_diff_callback(move |paths: Vec<PathBuf>| {
+    dirdiff.set_open_diff_callback(move |slots: [Option<PathBuf>; 2]| {
         let (Some(notebook), Some(window), Some(pages)) =
             (notebook.upgrade(), window.upgrade(), pages.upgrade())
         else {
             return;
         };
-        let req = DiffRequest {
-            diff_type: DiffType::File,
-            paths: paths.into_iter().map(Some).collect(),
-        };
-        handle_diff_request(&notebook, &pages, &req, false, false, &settings, &window);
+        open_dir_row_slots(&notebook, &pages, &slots, &settings, &window);
     });
+}
+
+/// Open a file comparison from a directory row while preserving left/right
+/// blank slots. This is intentionally separate from `handle_diff_request`,
+/// whose callers (such as `NewDiffTab`) rely on blank slots being filtered.
+fn open_dir_row_slots(
+    notebook: &gtk::Notebook,
+    pages: &Rc<RefCell<Vec<Rc<dyn MeldPage>>>>,
+    slots: &[Option<PathBuf>; 2],
+    settings: &MeldSettings,
+    window: &gtk::ApplicationWindow,
+) {
+    let slot_files: [Option<gio::File>; 2] =
+        slots.clone().map(|path| path.map(gio::File::for_path));
+    let present: Vec<gio::File> = slot_files.iter().flatten().cloned().collect();
+    if present.is_empty() {
+        return;
+    }
+    let Some(filediff) = create_file_diff(2, settings, notebook, pages, window, true) else {
+        return;
+    };
+    filediff.set_pane_slots(&slot_files);
+    let label = create_comparison_tab_label(
+        &present,
+        ComparisonKind::File,
+        &tr!("File Comparison"),
+        notebook,
+        pages,
+    );
+    append_registered_page(notebook, pages, filediff, &label.widget);
+    let paths: Vec<String> = present
+        .iter()
+        .filter_map(|f| f.path().map(|p| p.to_string_lossy().into_owned()))
+        .collect();
+    save_recent_comparison(RecentType::File, &paths);
 }
 
 fn open_comparison_in_notebook(

@@ -314,6 +314,20 @@ pub fn resolve_pane_file(root: &Path, relative: Option<&Path>) -> Option<PathBuf
     candidate.is_file().then_some(candidate)
 }
 
+/// Resolve a tree row's relative path against both folder roots, preserving
+/// left/right slots. Each slot is `Some` only when that side has an existing
+/// regular file at `relative`.
+pub fn resolve_row_slots(folders: &[PathBuf], relative: Option<&Path>) -> [Option<PathBuf>; 2] {
+    let mut slots: [Option<PathBuf>; 2] = [None, None];
+    let Some(relative) = relative else {
+        return slots;
+    };
+    for (index, root) in folders.iter().take(2).enumerate() {
+        slots[index] = resolve_pane_file(root, Some(relative));
+    }
+    slots
+}
+
 /// Resolve a compare pair from the selected relative paths of the left and
 /// right panes. Returns `None` unless both roots exist and both selections are
 /// existing regular files.
@@ -859,6 +873,50 @@ mod tests {
         state.clear();
         assert_eq!(state.get(&src), None);
         assert_eq!(state.get(&ui), None);
+    }
+
+    #[test]
+    fn resolve_row_slots_preserves_absent_sides() {
+        let base = std::env::temp_dir().join(format!(
+            "meld_rs_dir_state_row_slots_{}",
+            std::process::id()
+        ));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join("left.txt"), b"left").unwrap();
+        std::fs::write(dir_b.join("right.txt"), b"right").unwrap();
+        std::fs::write(dir_a.join("both.txt"), b"a").unwrap();
+        std::fs::write(dir_b.join("both.txt"), b"b").unwrap();
+        std::fs::create_dir_all(dir_a.join("dir")).unwrap();
+        std::fs::create_dir_all(dir_b.join("dir")).unwrap();
+
+        let folders = vec![dir_a.clone(), dir_b.clone()];
+        assert_eq!(
+            resolve_row_slots(&folders, Some(Path::new("left.txt"))),
+            [Some(dir_a.join("left.txt")), None]
+        );
+        assert_eq!(
+            resolve_row_slots(&folders, Some(Path::new("right.txt"))),
+            [None, Some(dir_b.join("right.txt"))]
+        );
+        assert_eq!(
+            resolve_row_slots(&folders, Some(Path::new("both.txt"))),
+            [Some(dir_a.join("both.txt")), Some(dir_b.join("both.txt"))]
+        );
+        assert_eq!(
+            resolve_row_slots(&folders, Some(Path::new("missing.txt"))),
+            [None, None]
+        );
+        assert_eq!(
+            resolve_row_slots(&folders, Some(Path::new("dir"))),
+            [None, None]
+        );
+        assert_eq!(resolve_row_slots(&folders, None), [None, None]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

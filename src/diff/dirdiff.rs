@@ -24,7 +24,7 @@ use crate::ui::style;
 use crate::window::MeldPage;
 
 use crate::diff::dir_state::{
-    classify_file_pair, compute_visibility, resolve_compare_pair, should_show,
+    classify_file_pair, compute_visibility, resolve_compare_pair, resolve_row_slots, should_show,
     should_strikethrough, side_meta, toggle_filter_state, EntryVisibility, ExpansionState,
     FilenameFilters,
 };
@@ -73,8 +73,8 @@ pub struct DirDiff {
     filename_filters: Rc<RefCell<FilenameFilters>>,
     /// Fingerprint of the last applied filename filters.
     filename_filters_fingerprint: Cell<u64>,
-    /// Callback invoked with the file paths to compare when a row is activated.
-    on_open_diff: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>>,
+    /// Callback invoked with left/right file slots when a row is activated.
+    on_open_diff: Rc<RefCell<Option<Box<dyn Fn([Option<PathBuf>; 2])>>>>,
 }
 
 /// Restores the sync-suppression flag when dropped, even on early return.
@@ -155,7 +155,7 @@ impl DirDiff {
         let tree_stores: Rc<RefCell<Vec<gtk::TreeStore>>> =
             Rc::new(RefCell::new(Vec::with_capacity(2)));
         let folders: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
-        let open_diff_cb: Rc<RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>> =
+        let open_diff_cb: Rc<RefCell<Option<Box<dyn Fn([Option<PathBuf>; 2])>>>> =
             Rc::new(RefCell::new(None));
 
         for _i in 0..2 {
@@ -185,22 +185,17 @@ impl DirDiff {
                     return;
                 };
 
-                // Resolve the same relative path on both panes; keep only
-                // regular files (directories are ignored). The folder borrow
-                // is released before the callback opens another tab.
-                let paths: Vec<PathBuf> = {
+                // Resolve the same relative path on both panes, preserving
+                // left/right absence. Directories are ignored. The folder
+                // borrow is released before the callback opens another tab.
+                let slots = {
                     let folders = folders_row.borrow();
-                    folders
-                        .iter()
-                        .take(2)
-                        .map(|root| root.join(&rel))
-                        .filter(|candidate| candidate.is_file())
-                        .collect()
+                    resolve_row_slots(&folders, Some(&rel))
                 };
-                if paths.is_empty() {
+                if slots.iter().all(Option::is_none) {
                     return;
                 }
-                handler(paths);
+                handler(slots);
             });
 
             let columns = ["Name", "State", "Size", "Modified"];
@@ -262,7 +257,7 @@ impl DirDiff {
         let folders_cmp = Rc::clone(&folders);
         let cb_cmp = Rc::downgrade(&open_diff_cb);
         compare_btn.connect_clicked(move |_| {
-            let paths = {
+            let slots = {
                 let views = tv_cmp.borrow();
                 let Some(left_tv) = views.first() else {
                     return;
@@ -274,9 +269,9 @@ impl DirDiff {
                 let right_rel = selected_rel_path(right_tv);
                 let folders = folders_cmp.borrow();
                 resolve_compare_pair(&folders, left_rel.as_deref(), right_rel.as_deref())
-                    .map(|(left, right)| vec![left, right])
+                    .map(|(left, right)| [Some(left), Some(right)])
             };
-            let Some(paths) = paths else {
+            let Some(slots) = slots else {
                 return;
             };
             let Some(cb) = cb_cmp.upgrade() else {
@@ -286,7 +281,7 @@ impl DirDiff {
             let Some(handler) = guard.as_ref() else {
                 return;
             };
-            handler(paths);
+            handler(slots);
         });
 
         let tv_expand = Rc::clone(&tree_views);
@@ -426,9 +421,9 @@ impl DirDiff {
     }
 
     /// Set the callback invoked when a file row is activated (double-click or
-    /// Enter). It receives the path of the same relative file on each side,
-    /// keeping only the sides where a regular file exists.
-    pub fn set_open_diff_callback<F: Fn(Vec<PathBuf>) + 'static>(&self, f: F) {
+    /// Enter). It receives two left/right slots, each `Some` only where a
+    /// regular file exists at the same relative path.
+    pub fn set_open_diff_callback<F: Fn([Option<PathBuf>; 2]) + 'static>(&self, f: F) {
         *self.on_open_diff.borrow_mut() = Some(Box::new(f));
     }
 

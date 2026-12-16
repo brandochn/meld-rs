@@ -45,11 +45,25 @@ Fixtures: `same.txt` (identical), `modified.txt`, `only_left.txt` (`New`),
 ## 5. Open a file comparison
 
 - [ ] Double-click `modified.txt` opens a 2-pane file comparison (left/right).
-- [ ] Double-click `only_left.txt` / `only_right.txt` opens one file plus a
-      blank pane.
+- [ ] Double-click `only_left.txt` opens the file in the left pane with the
+      right pane blank.
+- [ ] Double-click `only_right.txt` opens the file in the right pane with the
+      left pane blank.
 - [ ] Double-click a folder does not open a new tab.
 - [ ] Open and close the directory tab ~10 times: memory stays stable (no
       `Rc` cycle between `pages`, `DirDiff` and the callback).
+
+## 5b. Swap panes with one-sided files
+
+- [ ] In the directory comparison, swap panes: `only_left.txt` becomes
+      `Missing` on the right and `only_right.txt` becomes `New` on the left
+      (not `Modified`).
+- [ ] In a one-sided file comparison, `Swap Left and Right Panes` moves the
+      file to the other pane (blank pane stays blank); repeated swaps work.
+- [ ] Editing either pane still shows the unsaved-edits warning and refuses
+      to swap.
+- [ ] Repeat opening/closing one-sided comparisons and swapping ~10 times:
+      memory stays stable and no stale monitors/pane state remain.
 
 ## 6. Label
 
