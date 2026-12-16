@@ -531,8 +531,7 @@ fn open_diff_color_dialog(
 /// Build the "Diff Colours" group: a theme preset selector, one colour
 /// button per diff *base* colour (new / modified / missing) plus the
 /// independent inline colour, the two contrast settings the highlight
-/// colours are derived with, the current-chunk highlight intensity,
-/// and a reset button.
+/// colours are derived with, and the current-chunk highlight intensity.
 ///
 /// Only the base colours are picked directly; chunk fills, chunk
 /// edges, inline highlights and directory-row text colours are all
@@ -762,25 +761,6 @@ fn build_diff_colors_group(ctx: &Rc<SettingsCtx>) -> (adw::PreferencesGroup, Rc<
         });
     }
     group.add(&alpha_spin);
-
-    // ── Reset ──
-    let reset_row = adw::ActionRow::new();
-    reset_row.set_title(&tr!("Reset Colours"));
-    reset_row.set_subtitle(&tr!("Restore the theme colours for the current appearance"));
-    let reset_button = gtk::Button::with_label(&tr!("Reset"));
-    reset_button.add_css_class("flat");
-    reset_button.set_valign(gtk::Align::Center);
-    reset_row.add_suffix(&reset_button);
-    {
-        let c = Rc::clone(ctx);
-        let slot = Rc::clone(&sync_slot);
-        reset_button.connect_clicked(move |_| {
-            let dark = crate::ui::style::is_dark();
-            c.update(|s| s.reset_diff_colors(dark));
-            call_sync(&slot);
-        });
-    }
-    group.add(&reset_row);
 
     // ── Sync: refresh every widget from the settings ──
     let sync: Rc<dyn Fn()> = {

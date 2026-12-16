@@ -767,28 +767,6 @@ impl MeldSettings {
         self.diff_color_theme = "custom".to_string();
     }
 
-    /// Restore one appearance's palette to the selected preset's colours
-    /// (the Meld preset when the theme is `"custom"`).  Resetting while
-    /// custom also switches the theme back to that preset.
-    pub fn reset_diff_colors(&mut self, dark: bool) {
-        let preset_id = if self.diff_color_theme == "custom" {
-            "meld".to_string()
-        } else {
-            self.diff_color_theme.clone()
-        };
-        let Some(preset) = diff_color_preset(&preset_id) else {
-            return;
-        };
-        if dark {
-            self.diff_colors_dark = preset.dark.to_palette();
-        } else {
-            self.diff_colors_light = preset.light.to_palette();
-        }
-        if self.diff_color_theme == "custom" {
-            self.set_diff_color_theme(&preset_id);
-        }
-    }
-
     /// Edge contrast clamped to `1.0..=3.0` (NaN counts as the default).
     pub fn diff_edge_contrast_clamped(&self) -> f64 {
         if self.diff_edge_contrast.is_finite() {
@@ -1082,24 +1060,6 @@ mod tests {
         assert_eq!(s.diff_color_theme, "custom");
         assert_eq!(s.diff_colors_light, DiffColorPalette::meld_light());
         assert_eq!(s.diff_colors_dark.current_chunk_alpha, 0.25);
-    }
-
-    #[test]
-    fn test_reset_diff_colors_restores_preset_or_meld() {
-        let mut s = MeldSettings::default();
-        s.set_diff_color_theme("github");
-        s.customize_diff_color(false, "modified", "#000000".into());
-        // Resetting while custom returns to Meld (origin preset forgotten).
-        s.reset_diff_colors(false);
-        assert_eq!(s.diff_color_theme, "meld");
-        assert_eq!(s.diff_colors_light, DiffColorPalette::meld_light());
-        // Resetting a selected preset restores just that appearance.
-        s.set_diff_color_theme("github");
-        s.customize_diff_color(true, "missing", "#000000".into());
-        s.diff_color_theme = "github".into();
-        s.reset_diff_colors(true);
-        let github = diff_color_preset("github").unwrap();
-        assert_eq!(s.diff_colors_dark, github.dark.to_palette());
     }
 
     #[test]
