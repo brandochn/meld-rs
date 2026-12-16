@@ -763,6 +763,116 @@ impl FileDiff {
         self.compute_diff();
     }
 
+    /// Load explicit left/right pane slots for a 2-pane comparison.
+    ///
+    /// A `Some` file is loaded at its original pane index; a `None` slot is
+    /// cleared to a blank pane. Existing `set_files` behavior is unchanged for
+    /// other callers.
+    pub fn set_pane_slots(&self, slots: &[Option<gio::File>; 2]) {
+        if self.num_panes != 2 {
+            return;
+        }
+        self.load_pane_slots(slots);
+    }
+
+    /// Clear pending work that could otherwise retain stale pane state.
+    fn cancel_pending_work(&self) {
+        if let Some(id) = self.busy_clear_source.borrow_mut().take() {
+            id.remove();
+        }
+        if let Some(id) = self.inline_job_source.borrow_mut().take() {
+            id.remove();
+        }
+        self.diff_state.borrow_mut().cancel_all();
+    }
+
+    /// Reset one pane to an empty, unassociated state.
+    fn clear_pane_slot(&self, pane: usize) {
+        if pane >= self.num_panes {
+            return;
+        }
+        self.suppress_undo.set(true);
+        let buffer = &self.panes[pane].buffer;
+        buffer.set_text("");
+        buffer.set_modified(false);
+        buffer.set_language(None);
+        self.suppress_undo.set(false);
+        self.panes[pane].msgarea.hide();
+        self.panes[pane].statusbar.set_encoding("UTF-8");
+        self.panes[pane].statusbar.set_language(&tr!("Plain Text"));
+        self.panes[pane].statusbar.set_position(1, 1);
+        let default_label = tr!("File {number}").replace("{number}", &(pane + 1).to_string());
+        if pane < self.labels.borrow().len() {
+            self.labels.borrow_mut()[pane] = default_label.clone();
+        }
+        self.panes[pane].file_label.set_path(&default_label);
+        if pane < self.file_paths.borrow().len() {
+            self.file_paths.borrow_mut()[pane] = None;
+        }
+        if pane < self.encodings.borrow().len() {
+            self.encodings.borrow_mut()[pane] = None;
+        }
+        if pane < self.mtimes.borrow().len() {
+            self.mtimes.borrow_mut()[pane] = None;
+        }
+    }
+
+    /// Load a full set of pane slots, clearing stale state and keeping
+    /// per-pane metadata aligned.
+    fn load_pane_slots(&self, slots: &[Option<gio::File>]) {
+        let was_monitoring = self.file_monitors.borrow().iter().any(|m| m.is_some());
+        self.stop_file_monitoring();
+        self.cancel_pending_work();
+        self.loading.set(true);
+        self.undo_sequence.clear();
+
+        let pane_count = slots.len().min(self.num_panes);
+        let mut detected_langs: Vec<Option<gsv::Language>> = Vec::with_capacity(pane_count);
+        for i in 0..pane_count {
+            self.panes[i].msgarea.hide();
+            let Some(gfile) = slots.get(i).and_then(|slot| slot.as_ref()) else {
+                self.clear_pane_slot(i);
+                detected_langs.push(None);
+                continue;
+            };
+            let Some(path) = gfile.path() else {
+                self.clear_pane_slot(i);
+                detected_langs.push(None);
+                continue;
+            };
+            let path_str = path.to_string_lossy().into_owned();
+            let lang = self.load_file_sync(i, gfile, None);
+            detected_langs.push(lang);
+            if let Some(name) = path.file_name() {
+                if i < self.labels.borrow().len() {
+                    self.labels.borrow_mut()[i] = name.to_string_lossy().into_owned();
+                }
+            }
+            self.panes[i].file_label.set_path(&path_str);
+            if i < self.file_paths.borrow().len() {
+                self.file_paths.borrow_mut()[i] = Some(gfile.clone());
+            }
+        }
+
+        self.unify_languages(&detected_langs);
+        self.loading.set(false);
+        if was_monitoring {
+            self.start_file_monitoring();
+        }
+        self.compute_diff();
+    }
+
+    /// Whether a pane's buffer is empty.
+    fn pane_buffer_is_empty(&self, pane: usize) -> bool {
+        if pane >= self.num_panes {
+            return true;
+        }
+        let buffer = &self.panes[pane].buffer;
+        let start = buffer.start_iter();
+        let end = buffer.end_iter();
+        buffer.text(&start, &end, true).is_empty()
+    }
+
     /// Apply the same language to every pane when all detected languages agree.
     ///
     /// Mirrors Python Meld's logic: if all identified languages are the same,
@@ -3945,17 +4055,19 @@ impl MeldPage for FileDiff {
 
         // Guard: check for unsaved or unnamed files (mirrors original Meld).
         let file_paths = self.file_paths.borrow();
-        let gfiles: Vec<Option<gio::File>> = file_paths
-            .iter()
-            .take(2)
-            .map(|f| f.as_ref().cloned())
-            .collect();
+        let gfiles: [Option<gio::File>; 2] = [
+            file_paths.first().and_then(|f| f.as_ref().cloned()),
+            file_paths.get(1).and_then(|f| f.as_ref().cloned()),
+        ];
+        drop(file_paths);
         let have_unnamed = gfiles.iter().any(|f| f.is_none());
         let have_modified =
             self.panes[0].buffer.is_modified() || self.panes[1].buffer.is_modified();
-        drop(file_paths);
+        let allow_blank_swap = self.num_panes == 2 && self.merge_output.borrow().is_none();
+        let unnamed_has_text = (gfiles[0].is_none() && !self.pane_buffer_is_empty(0))
+            || (gfiles[1].is_none() && !self.pane_buffer_is_empty(1));
 
-        if have_unnamed || have_modified {
+        if have_modified || (have_unnamed && (!allow_blank_swap || unnamed_has_text)) {
             self.shared_msgarea.show_warning(&tr!(
                 "Can't swap unsaved files. Save files to disk before swapping panes."
             ));
@@ -3970,11 +4082,9 @@ impl MeldPage for FileDiff {
             }
         }
 
-        // Swap file associations and reload.
-        if let (Some(g0), Some(g1)) = (&gfiles[0], &gfiles[1]) {
-            let swapped = vec![g1.clone(), g0.clone()];
-            self.set_files(&swapped);
-        }
+        // Swap file associations and reload, preserving blank slots.
+        let swapped = [gfiles[1].clone(), gfiles[0].clone()];
+        self.load_pane_slots(&swapped);
     }
 
     fn toggle_overview_map(&self) {
