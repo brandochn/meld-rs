@@ -630,6 +630,7 @@ impl FileDiff {
         // Wire up everything
         fd.sync_scroll();
         fd.connect_save_buttons();
+        fd.connect_save_button_sensitivity();
         fd.connect_save_shortcut();
         fd.connect_undo_signals();
         fd.connect_buffer_signals(loading);
@@ -2711,6 +2712,24 @@ impl FileDiff {
         }
     }
 
+    /// Update a save button's sensitivity from its buffer's modified flag.
+    fn sync_save_button(buffer: &gsv::Buffer, button: &glib::WeakRef<gtk::Button>) {
+        if let Some(button) = button.upgrade() {
+            button.set_sensitive(buffer.is_modified());
+        }
+    }
+
+    /// Keep each pane's save button enabled only while its buffer is modified.
+    fn connect_save_button_sensitivity(&self) {
+        for pane in &self.panes {
+            let save_button = pane.save_button.downgrade();
+            Self::sync_save_button(&pane.buffer, &save_button);
+            pane.buffer.connect_modified_changed(move |buffer| {
+                Self::sync_save_button(buffer, &save_button);
+            });
+        }
+    }
+
     fn connect_save_buttons(&self) {
         for (i, pane) in self.panes.iter().enumerate() {
             let buffer = pane.buffer.clone();
@@ -2718,6 +2737,9 @@ impl FileDiff {
             let file_paths = Rc::clone(&self.file_paths);
             let undo = Rc::clone(&self.undo_sequence);
             pane.save_button.connect_clicked(move |_| {
+                if !buffer.is_modified() {
+                    return;
+                }
                 let text = buffer_text_lines(&buffer).join("\n");
                 if let Some(path) = file_paths
                     .borrow()
@@ -2774,26 +2796,28 @@ impl FileDiff {
             if is_ctrl && is_s {
                 let fp = focused.get().min(panes.len().saturating_sub(1));
                 let (ref buffer, ref msgarea) = panes[fp];
-                let text = buffer_text_lines(buffer).join("\n");
-                if let Some(path) = file_paths
-                    .borrow()
-                    .get(fp)
-                    .and_then(|f| f.as_ref())
-                    .and_then(|f| f.path())
-                {
-                    match std::fs::write(&path, &text) {
-                        Ok(()) => {
-                            undo.checkpoint(fp);
-                            let name = path
-                                .file_name()
-                                .map(|n| n.to_string_lossy())
-                                .unwrap_or_else(|| path.to_string_lossy().into());
-                            msgarea.show_info(&tr!("Saved {file}").replace("{file}", &name));
-                        }
-                        Err(e) => {
-                            msgarea.show_error(
-                                &tr!("Save failed: {error}").replace("{error}", &e.to_string()),
-                            );
+                if buffer.is_modified() {
+                    let text = buffer_text_lines(buffer).join("\n");
+                    if let Some(path) = file_paths
+                        .borrow()
+                        .get(fp)
+                        .and_then(|f| f.as_ref())
+                        .and_then(|f| f.path())
+                    {
+                        match std::fs::write(&path, &text) {
+                            Ok(()) => {
+                                undo.checkpoint(fp);
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy())
+                                    .unwrap_or_else(|| path.to_string_lossy().into());
+                                msgarea.show_info(&tr!("Saved {file}").replace("{file}", &name));
+                            }
+                            Err(e) => {
+                                msgarea.show_error(
+                                    &tr!("Save failed: {error}").replace("{error}", &e.to_string()),
+                                );
+                            }
                         }
                     }
                 }
