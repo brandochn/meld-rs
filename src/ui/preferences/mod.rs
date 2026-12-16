@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use crate::config::settings::{MeldSettings, DIFF_COLOR_KEYS, DIFF_COLOR_PRESETS};
 use crate::tr;
-use crate::utils::color::{extended_palette, parse_hex_rgb, rgb_to_hex, EXTENDED_PALETTE_COLUMNS};
+use crate::utils::color::{parse_hex_rgb, rgb_to_hex};
 
 /// Callback invoked every time a setting is modified in the dialog.
 /// The dialog saves to disk before calling this, so `apply_settings`
@@ -444,21 +444,15 @@ fn gdk_rgba(rgb: (f64, f64, f64)) -> gtk::gdk::RGBA {
 
 /// Open the colour-picker dialog for one diff colour.
 ///
-/// The dialog embeds the standard `GtkColorChooserWidget` (palette
-/// grid, saturation/hue picker, numeric/hex entry — the same widget
-/// behind `GtkColorDialog`) in a modal window with Cancel/Select
-/// buttons, and reports the chosen colour through `on_select`.
-///
-/// `GtkColorDialog`/`GtkColorDialogButton` expose no palette API, and
-/// GTK's stock palette stops well short of the dark theme's
-/// background fills, so the chooser's palette is replaced/extended
-/// with [`extended_palette`]: nine lightness steps per hue reaching
-/// down to near-black chromatic colours.  That is only possible
-/// through the deprecated `GtkColorChooser` interface
-/// (`gtk_color_chooser_add_palette`), hence the allowance below —
-/// the widget itself remains fully functional in GTK 4.x (the same
-/// reasoning as the `GtkFontButton` use in `build_editor_page`).
-#[allow(deprecated)]
+/// The dialog embeds the standard `GtkColorChooserWidget` — the same
+/// widget behind `GtkColorDialog` — in a modal window with
+/// Cancel/Select buttons, and reports the chosen colour through
+/// `on_select`.  The single-colour editor is shown directly
+/// (`show_editor(true)`): saturation/hue picker and sliders plus a
+/// hex entry, so any exact colour — including the near-black
+/// chromatic colours dark bases need — can be entered directly.
+/// No palette grid is offered; custom colours chosen here are kept
+/// via the group's Save/Load (see `build_diff_colors_group`).
 fn open_diff_color_dialog(
     button: &gtk::Button,
     title: &str,
@@ -479,19 +473,11 @@ fn open_diff_color_dialog(
         window.set_destroy_with_parent(true);
     }
 
-    let chooser = gtk::ColorChooserWidget::builder()
-        .show_editor(false)
-        .build();
+    let chooser = gtk::ColorChooserWidget::builder().show_editor(true).build();
     chooser.set_use_alpha(false);
     if let Some(rgb) = parse_hex_rgb(initial_hex) {
         chooser.set_rgba(&gdk_rgba(rgb));
     }
-    let palette: Vec<gtk::gdk::RGBA> = extended_palette().into_iter().map(gdk_rgba).collect();
-    chooser.add_palette(
-        gtk::Orientation::Horizontal,
-        EXTENDED_PALETTE_COLUMNS as i32,
-        &palette,
-    );
     chooser.set_vexpand(true);
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -564,8 +550,9 @@ fn show_diff_colors_alert(window: Option<&gtk::Window>, title: &str, detail: &st
 /// contrasts are global settings; the base colours are stored per
 /// appearance (light/dark) and the buttons always show/edit the
 /// *current* appearance's bases.  Clicking a button opens the colour
-/// dialog (see [`open_diff_color_dialog`]), whose extended palette and
-/// hex entry can express the full colour range.  The current value is
+/// dialog (see [`open_diff_color_dialog`]), whose single-colour editor
+/// (pickers, sliders and hex entry) can express the full colour range.
+/// The current value is
 /// also shown as hex text next to each button.  Tweaking a base colour
 /// switches the theme to "Custom"; changing a contrast does not.
 /// Returns the group plus a sync function that refreshes all widgets
