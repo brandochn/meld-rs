@@ -571,54 +571,109 @@ mod tests {
         let dark_bg = (0.1412, 0.1412, 0.1412);
         let light_text = (0.0, 0.0, 0.0);
         let dark_text = parse_hex_rgb("#839496").unwrap();
-        let bases: [&str; 24] = [
-            "#1b7f3b", "#1565c0", "#c62828", "#7bd88f", "#7fb8ff", "#ff8a80", "#1a7f37", "#0969da",
-            "#d1242f", "#3fb950", "#58a6ff", "#f85149", "#859900", "#268bd2", "#dc322f", "#a8bd3a",
-            "#4aa3df", "#e05a4f", "#066a00", "#0033cc", "#cc0000", "#4ade80", "#60a5fa", "#f87171",
-        ];
-        for (i, hex) in bases.iter().enumerate() {
-            let dark = i >= 3 && (i / 3) % 2 == 1;
-            let base = parse_hex_rgb(hex).unwrap();
-            let bg = if dark { dark_bg } else { light_bg };
-            let text = if dark { dark_text } else { light_text };
-            let fill = fill_from_base(base, bg, dark);
-            if dark {
-                assert!(
-                    relative_luminance(fill) <= FILL_MAX_LUMINANCE_DARK + 1e-9,
-                    "{hex} dark fill {fill:?} exceeds the luminance cap"
-                );
+        for preset in DIFF_COLOR_PRESETS {
+            for dark in [false, true] {
+                let spec = if dark { &preset.dark } else { &preset.light };
+                for hex in [spec.new_color, spec.modified_color, spec.missing_color] {
+                    let base = parse_hex_rgb(hex).unwrap();
+                    let bg = if dark { dark_bg } else { light_bg };
+                    let text = if dark { dark_text } else { light_text };
+                    let fill = fill_from_base(base, bg, dark);
+                    if dark {
+                        assert!(
+                            relative_luminance(fill) <= FILL_MAX_LUMINANCE_DARK + 1e-9,
+                            "{hex} dark fill {fill:?} exceeds the luminance cap"
+                        );
+                    }
+                    let text_ratio = contrast_ratio(text, fill);
+                    // Light fills sit under near-black text (WCAG AA).  Dark
+                    // fills sit under Solarized's mid-grey text, whose best
+                    // possible contrast against the dark background is ~4.9;
+                    // 3.0 matches the old hand-tuned conflict fill.
+                    let min_text = if dark { 3.0 } else { 4.5 };
+                    assert!(
+                        text_ratio >= min_text,
+                        "{hex} fill {fill:?} gives text contrast {text_ratio:.2} (< {min_text})"
+                    );
+                    let realised = contrast_ratio(fill, bg);
+                    // Hue does most of the work here.  The Meld preset's fills
+                    // reproduce the classic hand-tuned fills, whose luminance
+                    // contrast against the background is as low as ~1.09 (light
+                    // new) — they are delineated by hue and by the edges.  Every
+                    // other preset's derived fills must clear 1.3 by luminance
+                    // alone.
+                    let min_visible = if preset.id == "meld" { 1.05 } else { 1.3 };
+                    assert!(
+                realised >= min_visible,
+                "{} {hex} fill {fill:?} barely visible against bg ({realised:.2} < {min_visible})",
+                preset.id
+            );
+                    let edge = edge_from_base(base, fill, 1.5);
+                    let edge_ratio = contrast_ratio(edge, fill);
+                    assert!(
+                        (edge_ratio - 1.5).abs() < 0.05,
+                        "{hex} edge contrast {edge_ratio:.2}, want ~1.5"
+                    );
+                    // Directory text derivation: base ensured to 4.5 against bg.
+                    let dir = ensure_contrast(base, bg, 1.0, 4.5);
+                    assert!(
+                        contrast_ratio(dir, bg) >= 4.49,
+                        "{hex} directory colour only reaches {:.2}",
+                        contrast_ratio(dir, bg)
+                    );
+                }
             }
-            let text_ratio = contrast_ratio(text, fill);
-            // Light fills sit under near-black text (WCAG AA).  Dark
-            // fills sit under Solarized's mid-grey text, whose best
-            // possible contrast against the dark background is ~4.9;
-            // 3.0 matches the old hand-tuned conflict fill.
-            let min_text = if dark { 3.0 } else { 4.5 };
-            assert!(
-                text_ratio >= min_text,
-                "{hex} fill {fill:?} gives text contrast {text_ratio:.2} (< {min_text})"
+        }
+    }
+
+    #[test]
+    fn meld_preset_reproduces_classic_palette() {
+        // Compatibility pin: the default Meld preset must reproduce the
+        // classic (pre-settings) meld-base/meld-dark fills and
+        // current-chunk alphas, so existing users see no appearance
+        // change on upgrade.  The bases in `MELD_LIGHT_SPEC` /
+        // `MELD_DARK_SPEC` are solved for exactly this; if a derivation
+        // constant changes, this test fails instead of the palette
+        // silently drifting again.  Tolerance is 24/255 per channel:
+        // the light fills land within 7 of the classic values, the
+        // dark fills within 22 (the blend cannot take a channel below
+        // the window background's share, and the luminance cap darkens
+        // the classic conflict fill, whose luminance exceeds the cap).
+        let meld = diff_color_preset("meld").expect("meld preset exists");
+        let classic: [(bool, [&str; 3], f64); 2] = [
+            (false, ["#d0ffa3", "#bdddff", "#ffa5a3"], 0.5),
+            (true, ["#123806", "#003266", "#7a2a28"], 0.06),
+        ];
+        for (dark, classic_fills, classic_alpha) in classic {
+            let spec = if dark { &meld.dark } else { &meld.light };
+            assert_eq!(
+                spec.current_chunk_alpha,
+                classic_alpha,
+                "{} current-chunk alpha drifted from the classic value",
+                if dark { "dark" } else { "light" }
             );
-            let realised = contrast_ratio(fill, bg);
-            // Hue does most of the work (the original Meld light fills
-            // reach only ~1.09 by luminance); 1.3 keeps every derived
-            // fill clearly distinguishable from the background.
-            assert!(
-                realised >= 1.3,
-                "{hex} fill {fill:?} barely visible against bg ({realised:.2})"
-            );
-            let edge = edge_from_base(base, fill, 1.5);
-            let edge_ratio = contrast_ratio(edge, fill);
-            assert!(
-                (edge_ratio - 1.5).abs() < 0.05,
-                "{hex} edge contrast {edge_ratio:.2}, want ~1.5"
-            );
-            // Directory text derivation: base ensured to 4.5 against bg.
-            let dir = ensure_contrast(base, bg, 1.0, 4.5);
-            assert!(
-                contrast_ratio(dir, bg) >= 4.49,
-                "{hex} directory colour only reaches {:.2}",
-                contrast_ratio(dir, bg)
-            );
+            let window_bg = if dark {
+                parse_hex_rgb("#242424").unwrap()
+            } else {
+                parse_hex_rgb("#fafafa").unwrap()
+            };
+            for (base_hex, classic_hex) in [spec.new_color, spec.modified_color, spec.missing_color]
+                .iter()
+                .zip(classic_fills.iter())
+            {
+                let fill = fill_from_base(parse_hex_rgb(base_hex).unwrap(), window_bg, dark);
+                let classic_rgb = parse_hex_rgb(classic_hex).unwrap();
+                for (got, expected) in [fill.0, fill.1, fill.2]
+                    .iter()
+                    .zip([classic_rgb.0, classic_rgb.1, classic_rgb.2].iter())
+                {
+                    assert!(
+                        (got - expected).abs() * 255.0 <= 24.0,
+                        "{} fill from {base_hex} is {fill:?}, classic {classic_hex} ({classic_rgb:?})",
+                        if dark { "dark" } else { "light" }
+                    );
+                }
+            }
         }
     }
 
@@ -627,12 +682,13 @@ mod tests {
         // Every fill a gutter icon can sit on, derived from the default
         // (Meld) preset exactly as `ui::style` derives it: the chunk
         // fills (new / modified / missing) in both appearances, their
-        // current-chunk tints at the preset's alpha (0.4 light / 0.12
-        // dark), and the transparent gutter's theme background
-        // (zero-span chunks).  The fixtures are computed from the preset
-        // via `fill_from_base` rather than hard-coded, so they cannot
-        // drift from the shipped derived palette the way the previous
-        // hand-tuned fills (`#d0ffa3` at 0.5, `#123806` at 0.06) did.
+        // current-chunk tints at the preset's alpha (the classic 0.5
+        // light / 0.06 dark), and the transparent gutter's theme
+        // background (zero-span chunks).  The fixtures are computed
+        // from the preset via `fill_from_base` rather than hard-coded,
+        // so they cannot drift from the shipped derived palette;
+        // `meld_preset_reproduces_classic_palette` above pins that
+        // palette to the classic fills/alphas.
         let meld = diff_color_preset("meld").expect("meld preset exists");
         let mut backgrounds = Vec::new();
         for dark in [false, true] {

@@ -76,19 +76,19 @@ pub struct DiffColorPalette {
 }
 
 fn default_current_chunk_alpha() -> f64 {
-    0.4
+    MELD_LIGHT_SPEC.current_chunk_alpha
 }
 fn default_new_color() -> String {
-    "#1b7f3b".into()
+    MELD_LIGHT_SPEC.new_color.to_string()
 }
 fn default_modified_color() -> String {
-    "#1565c0".into()
+    MELD_LIGHT_SPEC.modified_color.to_string()
 }
 fn default_missing_color() -> String {
-    "#c62828".into()
+    MELD_LIGHT_SPEC.missing_color.to_string()
 }
 fn default_inline_color() -> String {
-    "#8ac2ff".into()
+    MELD_LIGHT_SPEC.inline_color.to_string()
 }
 
 /// Colour keys understood by [`DiffColorPalette::get_color`] /
@@ -169,24 +169,33 @@ impl DiffColorPaletteSpec {
     }
 }
 
-/// The Meld preset's base colours.  The light bases are saturated hues
-/// chosen so the derived pastel fills and 4.5:1 directory text come out
-/// close to the classic Meld look; the dark bases are the lightened
-/// counterparts that stay vivid on dark backgrounds.
+/// The Meld preset's base colours, solved so the colours *derived*
+/// from them reproduce the classic (pre-settings) meld-base/meld-dark
+/// palette for existing users: the fills `#d0ffa3` / `#bdddff` /
+/// `#ffa5a3` (light) and `#123806` / `#003266` / `#7a2a28` (dark) land
+/// within a few units per channel (dark fills within 22 of the classic
+/// values, limited by the window-background floor in the blend and by
+/// the dark-fill luminance cap in `fill_from_base`), and the
+/// current-chunk alphas are the classic 0.5 / 0.06.  Edges, directory
+/// text and the differentiated inline tags remain *derived* from the
+/// bases at the configured contrasts, so they are close to — not
+/// hex-identical with — the classic line/dir colours (which were
+/// independent per role).  `meld_preset_reproduces_classic_palette`
+/// in `utils::color` pins the fills and alphas.
 const MELD_LIGHT_SPEC: DiffColorPaletteSpec = DiffColorPaletteSpec {
-    new_color: "#1b7f3b",
-    modified_color: "#1565c0",
-    missing_color: "#c62828",
+    new_color: "#77ff00",
+    modified_color: "#3b9fff",
+    missing_color: "#ff0000",
     inline_color: "#8ac2ff",
-    current_chunk_alpha: 0.4,
+    current_chunk_alpha: 0.5,
 };
 
 const MELD_DARK_SPEC: DiffColorPaletteSpec = DiffColorPaletteSpec {
-    new_color: "#7bd88f",
-    modified_color: "#7fb8ff",
-    missing_color: "#ff8a80",
+    new_color: "#005600",
+    modified_color: "#0047c9",
+    missing_color: "#fb332e",
     inline_color: "#24527e",
-    current_chunk_alpha: 0.12,
+    current_chunk_alpha: 0.06,
 };
 
 /// A built-in diff-colour theme: a light/dark palette pair following the
