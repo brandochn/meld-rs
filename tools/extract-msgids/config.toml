@@ -127,3 +127,58 @@ source = "src/window.rs"
 [[extra]]
 value = "Copy change below the right chunk"
 source = "src/window.rs"
+
+# Diff colour preset display names (`DiffColorPresetSpec::name` in
+# src/config/settings.rs, passed via `tr!(preset.name)` in the preferences
+# dialog). The proper names (Meld, GitHub, Solarized) are left untranslated
+# by catalogs in practice; "High Contrast" is descriptive and translatable.
+[[extra]]
+value = "Meld"
+source = "src/config/settings.rs"
+
+[[extra]]
+value = "GitHub"
+source = "src/config/settings.rs"
+
+[[extra]]
+value = "Solarized"
+source = "src/config/settings.rs"
+
+[[extra]]
+value = "High Contrast"
+source = "src/config/settings.rs"
+
+# Diff colour row titles and subtitles in `build_diff_colors_group`
+# (src/ui/preferences/mod.rs), passed via the `title`/`subtitle` variables
+# to `tr!`.
+[[extra]]
+value = "New Lines"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Modified Lines"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Missing Lines"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Inline Changes"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Inserted and deleted chunks, new files"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Replaced chunks, modified files"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Conflict chunks, missing files"
+source = "src/ui/preferences/mod.rs"
+
+[[extra]]
+value = "Changed text within a chunk"
+source = "src/ui/preferences/mod.rs"

@@ -14,16 +14,18 @@ mod column_list;
 mod filter_list;
 
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use sourceview5 as gsv;
 use sourceview5::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::config::settings::MeldSettings;
+use crate::config::settings::{MeldSettings, DIFF_COLOR_KEYS, DIFF_COLOR_PRESETS};
 use crate::tr;
+use crate::utils::color::{parse_hex_rgb, rgb_to_hex};
 
 /// Callback invoked every time a setting is modified in the dialog.
 /// The dialog saves to disk before calling this, so `apply_settings`
@@ -32,6 +34,11 @@ pub type SettingsChangedCallback = Box<dyn Fn()>;
 
 /// Closures invoked when the dialog closes, to flush uncommitted edits.
 type FlushSink = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
+
+/// Shared slot holding the Diff Colours group's widget-sync closure,
+/// registered once the widgets exist so handlers (created earlier) can
+/// request a refresh after updating the settings.
+type DiffColorsSyncSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// Full preferences dialog with search and four Adwaita preferences pages.
 /// Modeless — settings take effect immediately as the user changes them.
@@ -229,12 +236,18 @@ fn build_editor_page(ctx: &Rc<SettingsCtx>) -> adw::PreferencesPage {
     page.set_title(&tr!("Editor"));
     page.set_icon_name(Some("text-editor-symbolic"));
 
+    // Built first so the Interface Style handler below can re-sync the
+    // swatches to the other appearance's palette when it changes; the
+    // group itself is added to the page after Appearance.
+    let (diff_colors_group, sync_diff_colors) = build_diff_colors_group(ctx);
+
     // ── Appearance ──
     let appearance = adw::PreferencesGroup::new();
     appearance.set_title(&tr!("Appearance"));
 
     let style_variant = ctx.settings.borrow().style_variant.clone();
     let c = Rc::clone(ctx);
+    let sync_diff_colors = Rc::clone(&sync_diff_colors);
     appearance.add(&combo_row(
         "Interface Style",
         None,
@@ -250,6 +263,9 @@ fn build_editor_page(ctx: &Rc<SettingsCtx>) -> adw::PreferencesPage {
             // observes the new appearance.
             crate::ui::style::apply_style_variant(id);
             c.update(|s| s.style_variant = id.to_string());
+            // The diff colour swatches show the current appearance's
+            // palette, so refresh them for the new appearance.
+            sync_diff_colors();
         },
     ));
 
@@ -306,6 +322,7 @@ fn build_editor_page(ctx: &Rc<SettingsCtx>) -> adw::PreferencesPage {
     appearance.add(&syntax_expander);
 
     page.add(&appearance);
+    page.add(&diff_colors_group);
 
     // ── Wrap Text ──
     let wrap_group = adw::PreferencesGroup::new();
@@ -418,6 +435,497 @@ fn build_editor_page(ctx: &Rc<SettingsCtx>) -> adw::PreferencesPage {
     page.add(&external);
 
     page
+}
+
+/// Convert an sRGB triple to a `gdk::RGBA` (opaque).
+fn gdk_rgba(rgb: (f64, f64, f64)) -> gtk::gdk::RGBA {
+    gtk::gdk::RGBA::new(rgb.0 as f32, rgb.1 as f32, rgb.2 as f32, 1.0)
+}
+
+/// Open the colour-picker dialog for one diff colour.
+///
+/// The dialog embeds the standard `GtkColorChooserWidget` — the same
+/// widget behind `GtkColorDialog` — in a modal window with
+/// Cancel/Select buttons, and reports the chosen colour through
+/// `on_select`.  The single-colour editor is shown directly
+/// (`show_editor(true)`): saturation/hue picker and sliders plus a
+/// hex entry, so any exact colour — including the near-black
+/// chromatic colours dark bases need — can be entered directly.
+/// No palette grid is offered; custom colours chosen here are kept
+/// via the group's Save/Load (see `build_diff_colors_group`).
+fn open_diff_color_dialog(
+    button: &gtk::Button,
+    title: &str,
+    initial_hex: &str,
+    on_select: impl Fn(String) + 'static,
+) {
+    let window = gtk::Window::builder()
+        .title(title)
+        .modal(true)
+        .default_width(500)
+        .default_height(500)
+        .build();
+    if let Some(parent) = button
+        .root()
+        .and_then(|root| root.downcast::<gtk::Window>().ok())
+    {
+        window.set_transient_for(Some(&parent));
+        window.set_destroy_with_parent(true);
+    }
+
+    let chooser = gtk::ColorChooserWidget::builder().show_editor(true).build();
+    chooser.set_use_alpha(false);
+    if let Some(rgb) = parse_hex_rgb(initial_hex) {
+        chooser.set_rgba(&gdk_rgba(rgb));
+    }
+    chooser.set_vexpand(true);
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.set_halign(gtk::Align::End);
+    let cancel_button = gtk::Button::with_label(&tr!("Cancel"));
+    let select_button = gtk::Button::with_label(&tr!("Select"));
+    select_button.add_css_class("suggested-action");
+    footer.append(&cancel_button);
+    footer.append(&select_button);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.append(&chooser);
+    content.append(&footer);
+    window.set_child(Some(&content));
+    window.set_default_widget(Some(&select_button));
+
+    // The handlers hold strong references to the window (their own
+    // ancestor); the cycle breaks when the window is destroyed, so
+    // the dialog stays alive while open without leaking afterwards.
+    let cancel_window = window.clone();
+    cancel_button.connect_clicked(move |_| cancel_window.close());
+    let select_window = window.clone();
+    let select_chooser = chooser.clone();
+    select_button.connect_clicked(move |_| {
+        let rgba = select_chooser.rgba();
+        let hex = rgb_to_hex((rgba.red() as f64, rgba.green() as f64, rgba.blue() as f64));
+        on_select(hex);
+        select_window.close();
+    });
+
+    window.present();
+}
+
+/// Restrict a file dialog to JSON files (the settings format).
+fn diff_colors_json_filter(dialog: &gtk::FileDialog) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("JSON"));
+    filter.add_pattern("*.json");
+    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    dialog.set_filters(Some(&filters));
+}
+
+/// Show a modal alert for a failed diff-colour save/load.
+fn show_diff_colors_alert(window: Option<&gtk::Window>, title: &str, detail: &str) {
+    let alert = gtk::AlertDialog::builder()
+        .message(title)
+        .detail(detail)
+        .build();
+    alert.show(window);
+}
+
+/// Build the "Diff Colours" group: a theme preset selector, one colour
+/// button per diff *base* colour (new / modified / missing) plus the
+/// independent inline colour, the two contrast settings the highlight
+/// colours are derived with, the current-chunk highlight intensity,
+/// and a Save/Load row for keeping a custom theme in a JSON file.
+///
+/// Only the base colours are picked directly; chunk fills, chunk
+/// edges, inline highlights and directory-row text colours are all
+/// derived from them (see `crate::ui::style`).  The edge contrast
+/// governs how strongly chunk outlines stand out from their fill
+/// (deliberately subtle by default), while the directory contrast
+/// independently governs directory-row text legibility — so edges can
+/// be quiet while directory text stays at WCAG AA contrast.  Both
+/// contrasts are global settings; the base colours are stored per
+/// appearance (light/dark) and the buttons always show/edit the
+/// *current* appearance's bases.  Clicking a button opens the colour
+/// dialog (see [`open_diff_color_dialog`]), whose single-colour editor
+/// (pickers, sliders and hex entry) can express the full colour range.
+/// The current value is
+/// also shown as hex text next to each button.  Tweaking a base colour
+/// switches the theme to "Custom"; changing a contrast does not.
+/// Returns the group plus a sync function that refreshes all widgets
+/// from the settings (used after Interface Style changes and by the
+/// widget handlers themselves, guarded against re-entry).
+fn build_diff_colors_group(ctx: &Rc<SettingsCtx>) -> (adw::PreferencesGroup, Rc<dyn Fn()>) {
+    let group = adw::PreferencesGroup::new();
+    group.set_title(&tr!("Diff Colours"));
+    group.set_description(Some(&tr!(
+        "Base colours used to highlight differences: one for new, \
+         modified and missing content, plus the inline-change colour. \
+         Chunk fills, outlines and directory-row colours are derived \
+         from the bases using the contrast settings below, in both the \
+         light and dark appearances. Click a colour to open the colour \
+         dialog and pick an exact colour. The colours edit the \
+         current appearance (light and dark are stored separately); \
+         changing a colour switches the theme to Custom."
+    )));
+
+    let syncing = Rc::new(Cell::new(false));
+    let sync_slot: DiffColorsSyncSlot = Rc::new(RefCell::new(None));
+    let call_sync = |slot: &DiffColorsSyncSlot| {
+        if let Some(sync) = slot.borrow().as_ref() {
+            sync();
+        }
+    };
+
+    let (initial_theme, initial_palette) = {
+        let settings = ctx.settings.borrow();
+        (
+            settings.diff_color_theme.clone(),
+            settings.resolved_diff_colors(crate::ui::style::is_dark()),
+        )
+    };
+
+    // ── Theme preset selector ──
+    let option_ids: Vec<String> = DIFF_COLOR_PRESETS
+        .iter()
+        .map(|preset| preset.id.to_string())
+        .chain(std::iter::once("custom".to_string()))
+        .collect();
+    let option_labels: Vec<String> = DIFF_COLOR_PRESETS
+        .iter()
+        .map(|preset| tr!(preset.name).into_owned())
+        .chain(std::iter::once(tr!("Custom").into_owned()))
+        .collect();
+    let label_refs: Vec<&str> = option_labels.iter().map(String::as_str).collect();
+    let theme_combo = adw::ComboRow::new();
+    theme_combo.set_title(&tr!("Diff Colour Theme"));
+    theme_combo.set_model(Some(&gtk::StringList::new(&label_refs)));
+    let initial_pos = option_ids
+        .iter()
+        .position(|id| id == &initial_theme)
+        .unwrap_or(0) as u32;
+    theme_combo.set_selected(initial_pos);
+
+    let option_ids_rc = Rc::new(option_ids);
+    {
+        let c = Rc::clone(ctx);
+        let syncing = Rc::clone(&syncing);
+        let slot = Rc::clone(&sync_slot);
+        let ids = Rc::clone(&option_ids_rc);
+        theme_combo.connect_selected_notify(move |combo| {
+            if syncing.get() {
+                return;
+            }
+            if let Some(id) = ids.get(combo.selected() as usize) {
+                let id = id.clone();
+                c.update(|s| s.set_diff_color_theme(&id));
+                call_sync(&slot);
+            }
+        });
+    }
+    group.add(&theme_combo);
+
+    // ── Colour buttons ──
+    // Each button shows a swatch of the current colour and opens the
+    // colour dialog (see `open_diff_color_dialog`) on click.  The hex
+    // text next to it makes the current (possibly near-black) value
+    // readable at a glance.
+    let mut buttons: Vec<(
+        &'static str,
+        Rc<RefCell<String>>,
+        gtk::DrawingArea,
+        gtk::Label,
+    )> = Vec::new();
+    for &key in DIFF_COLOR_KEYS {
+        let (title, subtitle) = match key {
+            "new" => ("New Lines", "Inserted and deleted chunks, new files"),
+            "modified" => ("Modified Lines", "Replaced chunks, modified files"),
+            "missing" => ("Missing Lines", "Conflict chunks, missing files"),
+            "inline" => ("Inline Changes", "Changed text within a chunk"),
+            _ => (key, ""),
+        };
+        let title_string = tr!(title).into_owned();
+        let row = adw::ActionRow::new();
+        row.set_title(&title_string);
+        if !subtitle.is_empty() {
+            row.set_subtitle(&tr!(subtitle));
+        }
+
+        let initial_rgb = initial_palette.get_color(key).and_then(parse_hex_rgb);
+        let initial_hex = initial_rgb.map(rgb_to_hex).unwrap_or_default();
+
+        // Colour chip drawn directly: a CSS provider per swatch would
+        // need the deprecated `style_context()` API.
+        let swatch_hex = Rc::new(RefCell::new(initial_hex.clone()));
+        let draw_hex = Rc::clone(&swatch_hex);
+        let swatch = gtk::DrawingArea::new();
+        swatch.set_size_request(38, 24);
+        swatch.set_draw_func(move |_area, cr, width, height| {
+            let Some((r, g, b)) = parse_hex_rgb(&draw_hex.borrow()) else {
+                return;
+            };
+            cr.rectangle(0.5, 0.5, width as f64 - 1.0, height as f64 - 1.0);
+            cr.set_source_rgb(r, g, b);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
+            let _ = cr.stroke();
+        });
+
+        let button = gtk::Button::new();
+        button.set_child(Some(&swatch));
+        button.set_valign(gtk::Align::Center);
+        button.set_tooltip_text(Some(&tr!("Choose colour")));
+
+        let hex_label = gtk::Label::new(Some(&initial_hex));
+        hex_label.add_css_class("dim-label");
+        hex_label.set_valign(gtk::Align::Center);
+        row.add_suffix(&hex_label);
+        row.add_suffix(&button);
+
+        let c = Rc::clone(ctx);
+        let slot = Rc::clone(&sync_slot);
+        let dialog_title = title_string.clone();
+        let initial_label = hex_label.clone();
+        button.connect_clicked(move |button| {
+            let initial_hex = initial_label.text().to_string();
+            let c = Rc::clone(&c);
+            let slot = Rc::clone(&slot);
+            open_diff_color_dialog(button, &dialog_title, &initial_hex, move |hex| {
+                let dark = crate::ui::style::is_dark();
+                c.update(|s| s.customize_diff_color(dark, key, hex));
+                call_sync(&slot);
+            });
+        });
+        buttons.push((key, swatch_hex, swatch, hex_label));
+        group.add(&row);
+    }
+
+    // ── Contrast settings ──
+    // The derived chunk edges and directory-row text colours are
+    // computed to these WCAG contrast ratios (see `crate::ui::style`).
+    // They are global preferences: the derivation adapts them to each
+    // appearance's background, and changing them does not mark the
+    // colour theme "custom".
+    let edge_spin = adw::SpinRow::with_range(1.0, 3.0, 0.05);
+    edge_spin.set_title(&tr!("Highlight Edge Contrast"));
+    edge_spin.set_subtitle(&tr!(
+        "Contrast of chunk outlines against their fill (lower is subtler)"
+    ));
+    edge_spin.set_digits(2);
+    edge_spin.set_value(ctx.settings.borrow().diff_edge_contrast_clamped());
+    {
+        let c = Rc::clone(ctx);
+        let syncing = Rc::clone(&syncing);
+        edge_spin.connect_value_notify(move |spin| {
+            if syncing.get() {
+                return;
+            }
+            c.update(|s| s.set_diff_edge_contrast(spin.value()));
+        });
+    }
+    group.add(&edge_spin);
+
+    let directory_spin = adw::SpinRow::with_range(1.0, 7.0, 0.1);
+    directory_spin.set_title(&tr!("Directory Text Contrast"));
+    directory_spin.set_subtitle(&tr!(
+        "Contrast of directory-comparison row colours against the background (4.5 = WCAG AA)"
+    ));
+    directory_spin.set_digits(1);
+    directory_spin.set_value(ctx.settings.borrow().diff_directory_contrast_clamped());
+    {
+        let c = Rc::clone(ctx);
+        let syncing = Rc::clone(&syncing);
+        directory_spin.connect_value_notify(move |spin| {
+            if syncing.get() {
+                return;
+            }
+            c.update(|s| s.set_diff_directory_contrast(spin.value()));
+        });
+    }
+    group.add(&directory_spin);
+
+    // ── Current-chunk highlight intensity ──
+    let alpha_spin = adw::SpinRow::with_range(0.0, 100.0, 1.0);
+    alpha_spin.set_title(&tr!("Current Chunk Highlight"));
+    alpha_spin.set_subtitle(&tr!(
+        "Intensity of the highlight on the current chunk, in percent"
+    ));
+    alpha_spin.set_value(initial_palette.current_chunk_alpha_clamped() * 100.0);
+    {
+        let c = Rc::clone(ctx);
+        let syncing = Rc::clone(&syncing);
+        let slot = Rc::clone(&sync_slot);
+        alpha_spin.connect_value_notify(move |spin| {
+            if syncing.get() {
+                return;
+            }
+            let dark = crate::ui::style::is_dark();
+            let alpha = spin.value() / 100.0;
+            c.update(|s| s.customize_current_chunk_alpha(dark, alpha));
+            call_sync(&slot);
+        });
+    }
+    group.add(&alpha_spin);
+
+    // ── Save / Load ──
+    // Selecting a preset overwrites the custom palettes, so a
+    // hand-tuned theme survives a preset switch only if it was saved
+    // to a file first.  Save exports the currently effective colours
+    // (both appearances, plus the contrast settings) as JSON — the
+    // same format as the settings file; Load reads such a file back
+    // (a full settings.json works too) and installs it as the custom
+    // theme.
+    let file_row = adw::ActionRow::new();
+    file_row.set_title(&tr!("Custom Diff Colours"));
+    file_row.set_subtitle(&tr!(
+        "Save the current diff colours (both appearances, with the contrast settings) to a JSON file, or load them back — e.g. to keep a custom theme when switching presets"
+    ));
+    let file_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    file_buttons.set_valign(gtk::Align::Center);
+    let save_button = gtk::Button::with_label(&tr!("Save..."));
+    save_button.add_css_class("flat");
+    let load_button = gtk::Button::with_label(&tr!("Load..."));
+    load_button.add_css_class("flat");
+    file_buttons.append(&save_button);
+    file_buttons.append(&load_button);
+    file_row.add_suffix(&file_buttons);
+    {
+        let c = Rc::clone(ctx);
+        save_button.connect_clicked(move |button| {
+            let json = match c.settings.borrow().diff_colors_to_json() {
+                Ok(json) => json,
+                Err(err) => {
+                    log::warn!("Could not serialise diff colours: {err}");
+                    return;
+                }
+            };
+            let dialog = gtk::FileDialog::builder()
+                .modal(true)
+                .title(tr!("Save Diff Colours").as_ref())
+                .initial_name("meld-diff-colours.json")
+                .accept_label(tr!("_Save").as_ref())
+                .build();
+            diff_colors_json_filter(&dialog);
+            let window = button
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok());
+            glib::spawn_future_local(async move {
+                match dialog.save_future(window.as_ref()).await {
+                    Ok(file) => {
+                        if let Some(path) = file.path() {
+                            if let Err(err) = std::fs::write(&path, &json) {
+                                log::warn!(
+                                    "Could not save diff colours to {}: {err}",
+                                    path.display()
+                                );
+                                show_diff_colors_alert(
+                                    window.as_ref(),
+                                    &tr!("Could not save diff colours"),
+                                    &err.to_string(),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => log::warn!("FileDialog error: {err}"),
+                }
+            });
+        });
+    }
+    {
+        let c = Rc::clone(ctx);
+        let slot = Rc::clone(&sync_slot);
+        load_button.connect_clicked(move |button| {
+            let dialog = gtk::FileDialog::builder()
+                .modal(true)
+                .title(tr!("Load Diff Colours").as_ref())
+                .accept_label(tr!("_Open").as_ref())
+                .build();
+            diff_colors_json_filter(&dialog);
+            let window = button
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok());
+            let c = Rc::clone(&c);
+            let slot = Rc::clone(&slot);
+            glib::spawn_future_local(async move {
+                match dialog.open_future(window.as_ref()).await {
+                    Ok(file) => {
+                        let Some(path) = file.path() else {
+                            log::warn!("Selected diff-colours file has no local path");
+                            return;
+                        };
+                        let result = std::fs::read_to_string(&path)
+                            .map_err(|err| err.to_string())
+                            .and_then(|text| {
+                                let mut result = Ok(());
+                                c.update(|s| result = s.load_diff_colors_from_json(&text));
+                                result.map_err(|err| err.to_string())
+                            });
+                        match result {
+                            Ok(()) => call_sync(&slot),
+                            Err(message) => {
+                                log::warn!(
+                                    "Could not load diff colours from {}: {message}",
+                                    path.display()
+                                );
+                                show_diff_colors_alert(
+                                    window.as_ref(),
+                                    &tr!("Could not load diff colours"),
+                                    &message,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => log::warn!("FileDialog error: {err}"),
+                }
+            });
+        });
+    }
+    group.add(&file_row);
+
+    // ── Sync: refresh every widget from the settings ──
+    let sync: Rc<dyn Fn()> = {
+        let c = Rc::clone(ctx);
+        let syncing = Rc::clone(&syncing);
+        let ids = Rc::clone(&option_ids_rc);
+        let theme_combo = theme_combo.clone();
+        let alpha_spin = alpha_spin.clone();
+        let edge_spin = edge_spin.clone();
+        let directory_spin = directory_spin.clone();
+        Rc::new(move || {
+            syncing.set(true);
+            let dark = crate::ui::style::is_dark();
+            let (theme, palette, edge_contrast, directory_contrast) = {
+                let settings = c.settings.borrow();
+                (
+                    settings.diff_color_theme.clone(),
+                    settings.resolved_diff_colors(dark),
+                    settings.diff_edge_contrast_clamped(),
+                    settings.diff_directory_contrast_clamped(),
+                )
+            };
+            if let Some(pos) = ids.iter().position(|id| id == &theme) {
+                theme_combo.set_selected(pos as u32);
+            }
+            for (key, swatch_hex, swatch, hex_label) in &buttons {
+                if let Some(rgb) = palette.get_color(key).and_then(parse_hex_rgb) {
+                    let hex = rgb_to_hex(rgb);
+                    *swatch_hex.borrow_mut() = hex.clone();
+                    swatch.queue_draw();
+                    hex_label.set_text(&hex);
+                }
+            }
+            alpha_spin.set_value(palette.current_chunk_alpha_clamped() * 100.0);
+            edge_spin.set_value(edge_contrast);
+            directory_spin.set_value(directory_contrast);
+            syncing.set(false);
+        })
+    };
+    *sync_slot.borrow_mut() = Some(Rc::clone(&sync));
+
+    (group, sync)
 }
 
 fn build_folder_page(

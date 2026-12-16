@@ -386,10 +386,16 @@ fn ensure_initialized(app: &gtk::Application, done: &Cell<bool>) {
 
 /// Apply the saved `style-variant` colour-scheme override on startup.
 fn apply_style_variant() {
-    let variant = MeldSettings::load()
-        .map(|s| s.style_variant)
-        .unwrap_or_else(|_| "default".into());
+    let settings = MeldSettings::load().ok();
+    let variant = settings
+        .as_ref()
+        .map(|s| s.style_variant.clone())
+        .unwrap_or_else(|| "default".into());
     crate::ui::style::apply_style_variant(&variant);
+    // Install the saved diff colours (preset or custom) as well.
+    if let Some(settings) = &settings {
+        crate::ui::style::set_diff_theme(settings);
+    }
 }
 
 std::thread_local! {
