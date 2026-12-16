@@ -667,6 +667,25 @@ fn migrate_diff_colors(value: &mut serde_json::Value) {
     }
 }
 
+/// The diff-colour settings stored in a Save/Load file: the same JSON
+/// field names (and shape) as those keys in the settings file
+/// (`settings.json`), so a saved file is an excerpt of it — and a full
+/// settings file can be loaded the same way (unknown keys are ignored).
+/// Missing keys fall back to the Meld palettes and the default
+/// contrasts.  The file stores concrete palettes (the *resolved*
+/// colours at export time), not a preset id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DiffColorsFile {
+    #[serde(default = "default_diff_colors_light")]
+    pub diff_colors_light: DiffColorPalette,
+    #[serde(default = "default_diff_colors_dark")]
+    pub diff_colors_dark: DiffColorPalette,
+    #[serde(default = "default_diff_edge_contrast")]
+    pub diff_edge_contrast: f64,
+    #[serde(default = "default_diff_directory_contrast")]
+    pub diff_directory_contrast: f64,
+}
+
 impl MeldSettings {
     /// Resolve the 2-pane order for VC file comparisons.
     ///
@@ -805,6 +824,46 @@ impl MeldSettings {
         } else {
             default_diff_directory_contrast()
         };
+    }
+
+    /// Snapshot the currently effective diff colours (both appearances
+    /// resolved, contrasts clamped) for saving to a file with
+    /// [`DiffColorsFile`].  Switching presets overwrites the custom
+    /// slots, so this is the way to keep a custom theme around.
+    pub fn export_diff_colors(&self) -> DiffColorsFile {
+        DiffColorsFile {
+            diff_colors_light: self.resolved_diff_colors(false),
+            diff_colors_dark: self.resolved_diff_colors(true),
+            diff_edge_contrast: self.diff_edge_contrast_clamped(),
+            diff_directory_contrast: self.diff_directory_contrast_clamped(),
+        }
+    }
+
+    /// Install colours previously exported with [`Self::export_diff_colors`].
+    /// The palettes become the custom theme (whatever preset they were
+    /// exported from); the contrasts are clamped like the setters.
+    pub fn import_diff_colors(&mut self, file: DiffColorsFile) {
+        self.diff_colors_light = file.diff_colors_light;
+        self.diff_colors_dark = file.diff_colors_dark;
+        self.diff_color_theme = "custom".to_string();
+        self.set_diff_edge_contrast(file.diff_edge_contrast);
+        self.set_diff_directory_contrast(file.diff_directory_contrast);
+    }
+
+    /// Serialise the effective diff colours as pretty JSON (the same
+    /// format as the settings file), for [`Self::load_diff_colors_from_json`].
+    pub fn diff_colors_to_json(&self) -> Result<String, SettingsError> {
+        Ok(serde_json::to_string_pretty(&self.export_diff_colors())?)
+    }
+
+    /// Load diff colours from JSON in the settings format (see
+    /// [`DiffColorsFile`]).  The text is parsed completely before
+    /// anything is applied, so a malformed file leaves the current
+    /// colours untouched and returns the parse error.
+    pub fn load_diff_colors_from_json(&mut self, json: &str) -> Result<(), SettingsError> {
+        let file: DiffColorsFile = serde_json::from_str(json)?;
+        self.import_diff_colors(file);
+        Ok(())
     }
 
     /// Return only the enabled filename filter patterns as a `Vec<String>`.
@@ -1119,6 +1178,94 @@ mod tests {
         s.set_diff_color_theme("solarized");
         assert_eq!(s.diff_edge_contrast_clamped(), 2.0);
         assert_eq!(s.diff_directory_contrast_clamped(), 6.0);
+    }
+
+    #[test]
+    fn test_diff_colors_save_load_roundtrip() {
+        // Customise both appearances and the contrasts, export as JSON
+        // (the Save side), and load it into a fresh settings object
+        // (the Load side): the effective colours must come back as a
+        // custom theme, contrasts included.
+        let mut s = MeldSettings::default();
+        s.customize_diff_color(false, "new", "#102030".into());
+        s.customize_diff_color(true, "missing", "#405060".into());
+        s.customize_current_chunk_alpha(false, 0.7);
+        s.set_diff_edge_contrast(2.0);
+        s.set_diff_directory_contrast(6.0);
+        let json = s.diff_colors_to_json().unwrap();
+
+        let mut loaded = MeldSettings::default();
+        loaded.load_diff_colors_from_json(&json).unwrap();
+        assert_eq!(loaded.diff_color_theme, "custom");
+        assert_eq!(
+            loaded.resolved_diff_colors(false),
+            s.resolved_diff_colors(false)
+        );
+        assert_eq!(
+            loaded.resolved_diff_colors(true),
+            s.resolved_diff_colors(true)
+        );
+        assert_eq!(loaded.diff_edge_contrast_clamped(), 2.0);
+        assert_eq!(loaded.diff_directory_contrast_clamped(), 6.0);
+    }
+
+    #[test]
+    fn test_diff_colors_export_uses_resolved_preset() {
+        // Saving while a preset is selected exports that preset's
+        // concrete palettes; loading them installs a custom theme
+        // with those colours (so a later preset change does not
+        // silently alter the loaded colours).
+        let mut s = MeldSettings::default();
+        s.set_diff_color_theme("github");
+        let exported = s.export_diff_colors();
+        let github = diff_color_preset("github").unwrap();
+        assert_eq!(exported.diff_colors_light, github.light.to_palette());
+        assert_eq!(exported.diff_colors_dark, github.dark.to_palette());
+
+        let mut loaded = MeldSettings::default();
+        loaded.import_diff_colors(exported);
+        assert_eq!(loaded.diff_color_theme, "custom");
+        assert_eq!(
+            loaded.resolved_diff_colors(false),
+            github.light.to_palette()
+        );
+        assert_eq!(loaded.resolved_diff_colors(true), github.dark.to_palette());
+    }
+
+    #[test]
+    fn test_diff_colors_load_accepts_full_settings_json_and_defaults() {
+        // A full settings.json works as a load file (extra keys are
+        // ignored), and missing keys fall back to the Meld defaults.
+        let mut source = MeldSettings::default();
+        source.customize_diff_color(false, "inline", "#0a0b0c".into());
+        let full_json = serde_json::to_string_pretty(&source).unwrap();
+        let mut loaded = MeldSettings::default();
+        loaded.load_diff_colors_from_json(&full_json).unwrap();
+        assert_eq!(loaded.resolved_diff_colors(false).inline_color, "#0a0b0c");
+
+        let mut loaded = MeldSettings::default();
+        loaded.load_diff_colors_from_json("{}").unwrap();
+        assert_eq!(loaded.diff_color_theme, "custom");
+        assert_eq!(
+            loaded.resolved_diff_colors(false),
+            DiffColorPalette::meld_light()
+        );
+        assert_eq!(
+            loaded.resolved_diff_colors(true),
+            DiffColorPalette::meld_dark()
+        );
+        assert_eq!(loaded.diff_edge_contrast_clamped(), 1.5);
+        assert_eq!(loaded.diff_directory_contrast_clamped(), 4.5);
+    }
+
+    #[test]
+    fn test_diff_colors_load_rejects_malformed_json_unchanged() {
+        let mut s = MeldSettings::default();
+        s.customize_diff_color(false, "new", "#102030".into());
+        let before = s.export_diff_colors();
+        let result = s.load_diff_colors_from_json("{ not json");
+        assert!(result.is_err());
+        assert_eq!(s.export_diff_colors(), before);
     }
 
     #[test]

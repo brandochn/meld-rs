@@ -13,19 +13,19 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: src/ui/preferences/mod.rs:842
+#: src/ui/preferences/mod.rs:978
 msgid "100ns (NTFS)"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:841
+#: src/ui/preferences/mod.rs:977
 msgid "1ns (ext4)"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:843
+#: src/ui/preferences/mod.rs:979
 msgid "1s (ext2/ext3)"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:844
+#: src/ui/preferences/mod.rs:980
 msgid "2s (VFAT)"
 msgstr ""
 
@@ -45,23 +45,23 @@ msgstr ""
 msgid "Add to version control"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:336
+#: src/ui/preferences/mod.rs:337
 msgid "Anywhere"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:245
+#: src/ui/preferences/mod.rs:246
 msgid "Appearance"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:880
+#: src/ui/preferences/mod.rs:1016
 msgid "Apply text filters during folder comparisons"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:335
+#: src/ui/preferences/mod.rs:336
 msgid "At Spaces"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:970
+#: src/ui/preferences/mod.rs:1106
 msgid "Automatically break lines at right margin on commit"
 msgstr ""
 
@@ -77,7 +77,7 @@ msgstr ""
 msgid "Base"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:557
+#: src/ui/preferences/mod.rs:578
 msgid "Base colours used to highlight differences: one for new, modified and missing content, plus the inline-change colour. Chunk fills, outlines and directory-row colours are derived from the bases using the contrast settings below, in both the light and dark appearances. Click a colour to open the colour dialog and pick an exact colour. The colours edit the current appearance (light and dark are stored separately); changing a colour switches the theme to Custom."
 msgstr ""
 
@@ -89,7 +89,7 @@ msgstr ""
 msgid "Can't swap unsaved files. Save files to disk before swapping panes."
 msgstr ""
 
-#: src/ui/preferences/mod.rs:498
+#: src/ui/preferences/mod.rs:499
 msgid "Cancel"
 msgstr ""
 
@@ -101,11 +101,11 @@ msgstr ""
 msgid "Cannot auto-merge fewer than 3 files"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1026
+#: src/ui/preferences/mod.rs:1162
 msgid "Change trimming"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:639
+#: src/ui/preferences/mod.rs:660
 msgid "Changed text within a chunk"
 msgstr ""
 
@@ -117,15 +117,15 @@ msgstr ""
 msgid "Changes made to the following documents will be permanently lost:"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:276
+#: src/ui/preferences/mod.rs:277
 msgid "Choose a font different to the system default monospace font"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:421
+#: src/ui/preferences/mod.rs:422
 msgid "Choose an external text editor different to the system default"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:672
+#: src/ui/preferences/mod.rs:693
 msgid "Choose colour"
 msgstr ""
 
@@ -145,7 +145,7 @@ msgstr ""
 msgid "Co_mmit"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:402
+#: src/ui/preferences/mod.rs:403
 msgid "Code Overview"
 msgstr ""
 
@@ -153,7 +153,7 @@ msgstr ""
 msgid "Collapse All"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:307
+#: src/ui/preferences/mod.rs:308
 msgid "Color Scheme"
 msgstr ""
 
@@ -169,7 +169,7 @@ msgstr ""
 msgid "Commit Files"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:952
+#: src/ui/preferences/mod.rs:1088
 msgid "Commit Message"
 msgstr ""
 
@@ -185,7 +185,7 @@ msgstr ""
 msgid "Compare"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:822
+#: src/ui/preferences/mod.rs:958
 msgid "Compare files based only on size and timestamp"
 msgstr ""
 
@@ -193,7 +193,7 @@ msgstr ""
 msgid "Comparing a very large file, this may take a while."
 msgstr ""
 
-#: src/ui/preferences/mod.rs:818
+#: src/ui/preferences/mod.rs:954
 msgid "Comparison Options"
 msgstr ""
 
@@ -201,7 +201,7 @@ msgstr ""
 msgid "Confirm Save"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:638
+#: src/ui/preferences/mod.rs:659
 msgid "Conflict chunks, missing files"
 msgstr ""
 
@@ -213,11 +213,11 @@ msgstr ""
 msgid "Console output"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:707
+#: src/ui/preferences/mod.rs:728
 msgid "Contrast of chunk outlines against their fill (lower is subtler)"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:726
+#: src/ui/preferences/mod.rs:747
 msgid "Contrast of directory-comparison row colours against the background (4.5 = WCAG AA)"
 msgstr ""
 
@@ -265,19 +265,31 @@ msgstr ""
 msgid "Copy to Clipboard"
 msgstr ""
 
+#: src/ui/preferences/mod.rs:888
+msgid "Could not load diff colours"
+msgstr ""
+
+#: src/ui/preferences/mod.rs:839
+msgid "Could not save diff colours"
+msgstr ""
+
 #: src/app.rs:223
 msgid "Create a diff tab for the supplied files or folders"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:744
+#: src/ui/preferences/mod.rs:765
 msgid "Current Chunk Highlight"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:592
+#: src/ui/preferences/mod.rs:613
 msgid "Custom"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:426
+#: src/ui/preferences/mod.rs:795
+msgid "Custom Diff Colours"
+msgstr ""
+
+#: src/ui/preferences/mod.rs:427
 msgid "Custom Editor Command"
 msgstr ""
 
@@ -285,7 +297,7 @@ msgstr ""
 msgid "Cut"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:256
+#: src/ui/preferences/mod.rs:257
 msgid "Dark"
 msgstr ""
 
@@ -297,11 +309,11 @@ msgstr ""
 msgid "Deleted"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:596
+#: src/ui/preferences/mod.rs:617
 msgid "Diff Colour Theme"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:555
+#: src/ui/preferences/mod.rs:576
 msgid "Diff Colours"
 msgstr ""
 
@@ -309,7 +321,7 @@ msgstr ""
 msgid "Directory Comparison"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:724
+#: src/ui/preferences/mod.rs:745
 msgid "Directory Text Contrast"
 msgstr ""
 
@@ -321,7 +333,7 @@ msgstr ""
 msgid "Display"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:357
+#: src/ui/preferences/mod.rs:358
 msgid "Display line numbers next to each line of text"
 msgstr ""
 
@@ -337,11 +349,11 @@ msgstr ""
 msgid "Editing"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:235
+#: src/ui/preferences/mod.rs:236
 msgid "Editor"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:881
+#: src/ui/preferences/mod.rs:1017
 msgid "Enabling text filters will make comparing large files much slower"
 msgstr ""
 
@@ -361,7 +373,7 @@ msgstr ""
 msgid "Expand All"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:415
+#: src/ui/preferences/mod.rs:416
 msgid "External Editor"
 msgstr ""
 
@@ -401,7 +413,7 @@ msgstr ""
 msgid "File {number}"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1004
+#: src/ui/preferences/mod.rs:1140
 msgid "Filename filters"
 msgstr ""
 
@@ -409,7 +421,7 @@ msgstr ""
 msgid "Files are identical"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:999
+#: src/ui/preferences/mod.rs:1135
 msgid "Filters"
 msgstr ""
 
@@ -429,15 +441,15 @@ msgstr ""
 msgid "Folder"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:813
+#: src/ui/preferences/mod.rs:949
 msgid "Folder Comparison"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:254
+#: src/ui/preferences/mod.rs:255
 msgid "Follow System"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:281
+#: src/ui/preferences/mod.rs:282
 msgid "Font"
 msgstr ""
 
@@ -501,11 +513,11 @@ msgstr ""
 msgid "High Contrast"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:348
+#: src/ui/preferences/mod.rs:349
 msgid "Highlight Current Line"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:705
+#: src/ui/preferences/mod.rs:726
 msgid "Highlight Edge Contrast"
 msgstr ""
 
@@ -513,7 +525,7 @@ msgstr ""
 msgid "Highlight current line"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:332
+#: src/ui/preferences/mod.rs:333
 msgid "How text should be wrapped when wider than the pane"
 msgstr ""
 
@@ -529,35 +541,35 @@ msgstr ""
 msgid "If you save it, any external changes will be lost."
 msgstr ""
 
-#: src/ui/preferences/mod.rs:868
+#: src/ui/preferences/mod.rs:1004
 msgid "Ignore symbolic links"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:845
+#: src/ui/preferences/mod.rs:981
 msgid "Ignore timestamp"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:377
+#: src/ui/preferences/mod.rs:378
 msgid "Indentation"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:391
+#: src/ui/preferences/mod.rs:392
 msgid "Indentation Size"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:639
+#: src/ui/preferences/mod.rs:660
 msgid "Inline Changes"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:636
+#: src/ui/preferences/mod.rs:657
 msgid "Inserted and deleted chunks, new files"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:746
+#: src/ui/preferences/mod.rs:767
 msgid "Intensity of the highlight on the current chunk, in percent"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:251
+#: src/ui/preferences/mod.rs:252
 msgid "Interface Style"
 msgstr ""
 
@@ -577,15 +589,15 @@ msgstr ""
 msgid "Keyboard shortcuts"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:931
+#: src/ui/preferences/mod.rs:1067
 msgid "Left is local, right is remote"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:930
+#: src/ui/preferences/mod.rs:1066
 msgid "Left is remote, right is local"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:255
+#: src/ui/preferences/mod.rs:256
 msgid "Light"
 msgstr ""
 
@@ -593,11 +605,19 @@ msgstr ""
 msgid "Ln {line}, Col {column}"
 msgstr ""
 
+#: src/ui/preferences/mod.rs:856
+msgid "Load Diff Colours"
+msgstr ""
+
+#: src/ui/preferences/mod.rs:803
+msgid "Load..."
+msgstr ""
+
 #: src/ui/merge_view.rs:27
 msgid "Local"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:943
+#: src/ui/preferences/mod.rs:1079
 msgid "Local, merge, remote"
 msgstr ""
 
@@ -609,11 +629,11 @@ msgstr ""
 msgid "Log Message"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:349
+#: src/ui/preferences/mod.rs:350
 msgid "Make the current line stand out with highlights"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:961
+#: src/ui/preferences/mod.rs:1097
 msgid "Margin position"
 msgstr ""
 
@@ -653,7 +673,7 @@ msgstr ""
 msgid "Missing"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:638
+#: src/ui/preferences/mod.rs:659
 msgid "Missing Lines"
 msgstr ""
 
@@ -669,7 +689,7 @@ msgstr ""
 msgid "Modified"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:637
+#: src/ui/preferences/mod.rs:658
 msgid "Modified Lines"
 msgstr ""
 
@@ -709,7 +729,7 @@ msgstr ""
 msgid "Name"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:334
+#: src/ui/preferences/mod.rs:335
 msgid "Never"
 msgstr ""
 
@@ -717,7 +737,7 @@ msgstr ""
 msgid "New"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:636
+#: src/ui/preferences/mod.rs:657
 msgid "New Lines"
 msgstr ""
 
@@ -765,11 +785,11 @@ msgstr ""
 msgid "Open file in this pane"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:927
+#: src/ui/preferences/mod.rs:1063
 msgid "Order when Comparing File Revisions"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:939
+#: src/ui/preferences/mod.rs:1075
 msgid "Order when Merging Files"
 msgstr ""
 
@@ -805,7 +825,7 @@ msgstr ""
 msgid "Plain Text"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:66
+#: src/ui/preferences/mod.rs:67
 msgid "Preferences"
 msgstr ""
 
@@ -857,7 +877,7 @@ msgstr ""
 msgid "Remote"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:942
+#: src/ui/preferences/mod.rs:1078
 msgid "Remote, merge, local"
 msgstr ""
 
@@ -869,7 +889,7 @@ msgstr ""
 msgid "Remove selected filter"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1032
+#: src/ui/preferences/mod.rs:1168
 msgid "Removing blank lines can simplify comparisons, and can combine with text filters to fully remove changes."
 msgstr ""
 
@@ -889,7 +909,7 @@ msgstr ""
 msgid "Replace failed"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:637
+#: src/ui/preferences/mod.rs:658
 msgid "Replaced chunks, modified files"
 msgstr ""
 
@@ -929,6 +949,10 @@ msgstr ""
 msgid "Save As…"
 msgstr ""
 
+#: src/ui/preferences/mod.rs:820
+msgid "Save Diff Colours"
+msgstr ""
+
 #: src/diff/filediff.rs:1423
 msgid "Save Left Pane As"
 msgstr ""
@@ -965,6 +989,14 @@ msgstr ""
 msgid "Save file in pane {pane}"
 msgstr ""
 
+#: src/ui/preferences/mod.rs:797
+msgid "Save the current diff colours (both appearances, with the contrast settings) to a JSON file, or load them back — e.g. to keep a custom theme when switching presets"
+msgstr ""
+
+#: src/ui/preferences/mod.rs:801
+msgid "Save..."
+msgstr ""
+
 #: src/diff/filediff.rs:1386 src/diff/filediff.rs:1467 src/diff/filediff.rs:2622 src/diff/filediff.rs:2681
 msgid "Saved {file}"
 msgstr ""
@@ -973,7 +1005,7 @@ msgstr ""
 msgid "Search recent comparisons…"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:499
+#: src/ui/preferences/mod.rs:500
 msgid "Select"
 msgstr ""
 
@@ -1033,7 +1065,7 @@ msgstr ""
 msgid "Set the target file for saving a merge result"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:356
+#: src/ui/preferences/mod.rs:357
 msgid "Show Line Numbers"
 msgstr ""
 
@@ -1045,7 +1077,7 @@ msgstr ""
 msgid "Show line numbers"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:406 src/window.rs:420
+#: src/ui/preferences/mod.rs:407 src/window.rs:420
 msgid "Show overview map"
 msgstr ""
 
@@ -1053,7 +1085,7 @@ msgstr ""
 msgid "Show preferences"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:955
+#: src/ui/preferences/mod.rs:1091
 msgid "Show right margin"
 msgstr ""
 
@@ -1065,7 +1097,7 @@ msgstr ""
 msgid "Show version information"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:368
+#: src/ui/preferences/mod.rs:369
 msgid "Show whitespace"
 msgstr ""
 
@@ -1077,7 +1109,7 @@ msgstr ""
 msgid "Solarized"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:384
+#: src/ui/preferences/mod.rs:385
 msgid "Spaces"
 msgstr ""
 
@@ -1129,11 +1161,11 @@ msgstr ""
 msgid "Switch to tab"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:384
+#: src/ui/preferences/mod.rs:385
 msgid "Tab"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:382
+#: src/ui/preferences/mod.rs:383
 msgid "Tab character"
 msgstr ""
 
@@ -1145,7 +1177,7 @@ msgstr ""
 msgid "Text Filters"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1042
+#: src/ui/preferences/mod.rs:1178
 msgid "Text filters"
 msgstr ""
 
@@ -1153,15 +1185,15 @@ msgstr ""
 msgid "Text wrapping"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:383
+#: src/ui/preferences/mod.rs:384
 msgid "The character to be inserted for Tab"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:282
+#: src/ui/preferences/mod.rs:283
 msgid "The font used within the editor"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:392
+#: src/ui/preferences/mod.rs:393
 msgid "The number of characters to indent"
 msgstr ""
 
@@ -1169,7 +1201,7 @@ msgstr ""
 msgid "This action will discard all local changes."
 msgstr ""
 
-#: src/ui/preferences/mod.rs:838
+#: src/ui/preferences/mod.rs:974
 msgid "Timestamp resolution"
 msgstr ""
 
@@ -1177,7 +1209,7 @@ msgstr ""
 msgid "Too many arguments (wanted 0–3, got {count})"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1030
+#: src/ui/preferences/mod.rs:1166
 msgid "Trim blank line differences from the start and end of changes"
 msgstr ""
 
@@ -1197,15 +1229,15 @@ msgstr ""
 msgid "Untracked"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:275
+#: src/ui/preferences/mod.rs:276
 msgid "Use Custom Font"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:301
+#: src/ui/preferences/mod.rs:302
 msgid "Use Syntax Highlighting"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:420
+#: src/ui/preferences/mod.rs:421
 msgid "Use custom text editor"
 msgstr ""
 
@@ -1225,11 +1257,11 @@ msgstr ""
 msgid "VCS tool '{tool}' not found"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:922
+#: src/ui/preferences/mod.rs:1058
 msgid "Version Comparisons"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:917 src/window.rs:808 src/window.rs:2195
+#: src/ui/preferences/mod.rs:1053 src/window.rs:808 src/window.rs:2195
 msgid "Version Control"
 msgstr ""
 
@@ -1249,7 +1281,7 @@ msgstr ""
 msgid "View the folder in file manager"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:900
+#: src/ui/preferences/mod.rs:1036
 msgid "Visible Columns"
 msgstr ""
 
@@ -1257,11 +1289,11 @@ msgstr ""
 msgid "Visual diff and merge tool — rewritten in Rust with gtk-rs\nby Hildebrando Chávez Núñez"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1006
+#: src/ui/preferences/mod.rs:1142
 msgid "When performing directory comparisons, you may filter out files and directories by name. Each pattern is a list of shell style wildcards separated by spaces."
 msgstr ""
 
-#: src/ui/preferences/mod.rs:1044
+#: src/ui/preferences/mod.rs:1180
 msgid "When performing file comparisons, you may ignore certain types of changes. Each pattern here is a regular expression which replaces matching text with the empty string before comparison is performed. If the expression contains groups, only the groups are replaced. See the user manual for more details."
 msgstr ""
 
@@ -1273,7 +1305,7 @@ msgstr ""
 msgid "Windows and Tabs"
 msgstr ""
 
-#: src/ui/preferences/mod.rs:331
+#: src/ui/preferences/mod.rs:332
 msgid "Wrap Text"
 msgstr ""
 
@@ -1309,7 +1341,7 @@ msgstr ""
 msgid "_Help"
 msgstr ""
 
-#: src/ui/recent_selector.rs:46
+#: src/ui/preferences/mod.rs:857 src/ui/recent_selector.rs:46
 msgid "_Open"
 msgstr ""
 
@@ -1329,7 +1361,7 @@ msgstr ""
 msgid "_Replace…"
 msgstr ""
 
-#: src/diff/filediff.rs:1431 src/diff/filediff.rs:3455
+#: src/diff/filediff.rs:1431 src/diff/filediff.rs:3455 src/ui/preferences/mod.rs:822
 msgid "_Save"
 msgstr ""
 
