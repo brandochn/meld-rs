@@ -214,6 +214,9 @@ jobs:
       contents: write
 
     steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
