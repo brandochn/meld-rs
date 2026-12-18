@@ -54,8 +54,8 @@ The AppImage is self-contained: no installation is required, and because the
 GTK 4 runtime is bundled you do not need any system packages.
 
 ```bash
-chmod +x meld-rs-0.1.11-x86_64.AppImage
-./meld-rs-0.1.11-x86_64.AppImage file_a.txt file_b.txt
+chmod +x meld-rs-0.1.12-x86_64.AppImage
+./meld-rs-0.1.12-x86_64.AppImage file_a.txt file_b.txt
 ```
 
 Windows x64 releases provide three artifacts:
@@ -125,7 +125,7 @@ writes the resulting AppImage into `publish/`:
 
 ```bash
 ./scripts/build-appimage.sh
-# -> publish/meld-rs-0.1.11-x86_64.AppImage
+# -> publish/meld-rs-0.1.12-x86_64.AppImage
 ```
 
 It requires `cargo`, `msgfmt` (gettext), `patchelf`, `glib-compile-schemas`
@@ -139,9 +139,9 @@ From an MSYS2 UCRT64 shell with Rust and the UCRT64 GTK 4 development packages
 
 ```bash
 ./scripts/package-windows.sh
-# -> publish/meld-rs-0.1.11-x64-portable.zip
-# -> publish/meld-rs-0.1.11-x64.msi
-# -> publish/meld-rs-0.1.11-x64-setup.exe
+# -> publish/meld-rs-0.1.12-x64-portable.zip
+# -> publish/meld-rs-0.1.12-x64.msi
+# -> publish/meld-rs-0.1.12-x64-setup.exe
 ```
 
 The script builds the release binary, bundles the runtime DLLs and data, and
@@ -154,8 +154,8 @@ AppImage and the Windows x64 packages on GitHub Actions and attaches all four
 artifacts to a GitHub release:
 
 ```bash
-git tag v0.1.11
-git push origin v0.1.11
+git tag v0.1.12
+git push origin v0.1.12
 ```
 
 The workflow lives in `.github/workflows/release.yml`. It can also be started by
