@@ -1,6 +1,10 @@
 #pragma code_page(65001)
 #include <winver.h>
 
+#define STRINGIFY_IMPL(x) #x
+#define STRINGIFY(x) STRINGIFY_IMPL(x)
+#define VERSION_STRING STRINGIFY(VERSION_MAJOR) "." STRINGIFY(VERSION_MINOR) "." STRINGIFY(VERSION_PATCH) ".0"
+
 IDI_ICON1 ICON "resources/icons/meld-rs.ico"
 
 1 VERSIONINFO

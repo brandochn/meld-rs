@@ -48,12 +48,10 @@ fn compile_windows_resources() {
     let major = parts.next().unwrap_or(0);
     let minor = parts.next().unwrap_or(0);
     let patch = parts.next().unwrap_or(0);
-    let version_string = format!("{major}.{minor}.{patch}.0");
     let macros = vec![
         format!("VERSION_MAJOR={major}"),
         format!("VERSION_MINOR={minor}"),
         format!("VERSION_PATCH={patch}"),
-        format!("VERSION_STRING=\"{version_string}\""),
     ];
 
     println!("cargo:rerun-if-changed=resources/icons/meld-rs.ico");
