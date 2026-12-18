@@ -100,8 +100,15 @@ fn common_prefix_len(components: &[Vec<Component<'_>>]) -> usize {
 mod tests {
     use super::*;
 
+    fn native(value: &str) -> String {
+        value.replace('/', std::path::MAIN_SEPARATOR_STR)
+    }
+
     fn paths(items: &[&str]) -> Vec<PathBuf> {
-        items.iter().map(PathBuf::from).collect()
+        items
+            .iter()
+            .map(|item| PathBuf::from(native(item)))
+            .collect()
     }
 
     #[test]
@@ -113,12 +120,14 @@ mod tests {
         let result = format_comparison_title(&paths, ComparisonKind::Directory).unwrap();
         assert_eq!(
             result.title,
-            "/home/harald/Pictures/attachments/meld-rs/test-dir1 vs. ⋯/test-dir2"
+            native("/home/harald/Pictures/attachments/meld-rs/test-dir1 vs. ⋯/test-dir2")
         );
         assert_eq!(
             result.tooltip,
-            "/home/harald/Pictures/attachments/meld-rs/test-dir1\n\
-             /home/harald/Pictures/attachments/meld-rs/test-dir2"
+            native(
+                "/home/harald/Pictures/attachments/meld-rs/test-dir1\n\
+                 /home/harald/Pictures/attachments/meld-rs/test-dir2"
+            )
         );
         assert_eq!(result.kind, ComparisonKind::Directory);
     }
@@ -127,7 +136,7 @@ mod tests {
     fn identical_basenames_in_different_folders_are_distinguishable() {
         let paths = paths(&["/tmp/dir_a/file_x", "/tmp/dir_b/file_x"]);
         let result = format_comparison_title(&paths, ComparisonKind::File).unwrap();
-        assert_eq!(result.title, "/tmp/dir_a/file_x vs. ⋯/dir_b/file_x");
+        assert_eq!(result.title, native("/tmp/dir_a/file_x vs. ⋯/dir_b/file_x"));
     }
 
     #[test]
@@ -160,7 +169,7 @@ mod tests {
     fn relative_short_and_root_paths() {
         let relative = paths(&["a/dir1/x.txt", "a/dir2/x.txt"]);
         let result = format_comparison_title(&relative, ComparisonKind::File).unwrap();
-        assert_eq!(result.title, "a/dir1/x.txt vs. ⋯/dir2/x.txt");
+        assert_eq!(result.title, native("a/dir1/x.txt vs. ⋯/dir2/x.txt"));
 
         let roots = paths(&["/", "/tmp"]);
         assert!(format_comparison_title(&roots, ComparisonKind::Directory).is_none());
@@ -175,11 +184,11 @@ mod tests {
         let result = format_comparison_title(&paths, ComparisonKind::Merge).unwrap();
         assert_eq!(
             result.title,
-            "/tmp/work/a.txt vs. ⋯/base/a.txt vs. ⋯/remote/a.txt"
+            native("/tmp/work/a.txt vs. ⋯/base/a.txt vs. ⋯/remote/a.txt")
         );
         assert_eq!(
             result.tooltip,
-            "/tmp/work/a.txt\n/tmp/base/a.txt\n/tmp/remote/a.txt"
+            native("/tmp/work/a.txt\n/tmp/base/a.txt\n/tmp/remote/a.txt")
         );
     }
 
@@ -187,8 +196,11 @@ mod tests {
     fn unicode_and_markup_characters_are_preserved_as_plain_text() {
         let paths = paths(&["/tmp/üñî/dir & <x>", "/tmp/üñî/dir & <y>"]);
         let result = format_comparison_title(&paths, ComparisonKind::Directory).unwrap();
-        assert_eq!(result.title, "/tmp/üñî/dir & <x> vs. ⋯/dir & <y>");
-        assert_eq!(result.tooltip, "/tmp/üñî/dir & <x>\n/tmp/üñî/dir & <y>");
+        assert_eq!(result.title, native("/tmp/üñî/dir & <x> vs. ⋯/dir & <y>"));
+        assert_eq!(
+            result.tooltip,
+            native("/tmp/üñî/dir & <x>\n/tmp/üñî/dir & <y>")
+        );
     }
 
     #[cfg(windows)]
