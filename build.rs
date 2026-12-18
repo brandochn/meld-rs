@@ -71,13 +71,14 @@ fn compile_windows_resources() {
 fn compile_windows_resources() {}
 
 /// Directory shared with the schema/gresource/locale outputs
-/// (`target/share`), derived from `OUT_DIR` (target/debug/build/meld-rs-xxx/out).
+/// (`target/<profile>/share`), derived from `OUT_DIR` by locating Cargo's
+/// `build` directory (which has a different depth on Windows).
 fn target_share_dir(out_dir: &Path) -> Option<PathBuf> {
     out_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| p.parent())
-        .map(|p| p.join("share"))
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .map(|profile_dir| profile_dir.join("share"))
 }
 
 fn compile_schemas(out_dir: &Path) {

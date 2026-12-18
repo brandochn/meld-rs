@@ -139,10 +139,6 @@ done
 generated_share="${repo_dir}/target/release/share"
 if [ ! -d "${generated_share}/locale" ]; then
     echo "ERROR: generated translations not found at ${generated_share}/locale" >&2
-    echo "Contents of ${repo_dir}/target/release:" >&2
-    ls -la "${repo_dir}/target/release" >&2 || true
-    echo "Candidate share directories under target:" >&2
-    find "${repo_dir}/target" -maxdepth 4 -type d -name share -print >&2 || true
     exit 1
 fi
 mkdir -p "${stage_share}/locale"
