@@ -7,6 +7,9 @@
 
 # Release artifacts — built and published manually, never committed
 publish/*.AppImage
+publish/meld-rs-*.zip
+publish/meld-rs-*.exe
+publish/meld-rs-*.msi
 *.swp
 *.swo
 .vscode/

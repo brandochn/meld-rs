@@ -32,16 +32,53 @@ fn main() {
     compile_icons(&out_dir);
     compile_translations(&out_dir);
     compile_desktop_entry(&out_dir);
+    compile_windows_resources();
 }
 
+/// Embed the application icon and version metadata into the Windows executable.
+///
+/// The numeric version is derived from `CARGO_PKG_VERSION` and passed to the
+/// resource compiler as macros so the `.rc` template never duplicates the
+/// version string.
+#[cfg(windows)]
+fn compile_windows_resources() {
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let numeric = version.split(['-', '+']).next().unwrap_or("");
+    let mut parts = numeric.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    let macros = vec![
+        format!("VERSION_MAJOR={major}"),
+        format!("VERSION_MINOR={minor}"),
+        format!("VERSION_PATCH={patch}"),
+    ];
+
+    println!("cargo:rerun-if-changed=resources/icons/meld-rs.ico");
+    println!("cargo:rerun-if-changed=resources/windows/meld-rs.rc");
+
+    if let Err(e) = embed_resource::compile(
+        "resources/windows/meld-rs.rc",
+        macros.iter().map(String::as_str),
+    )
+    .manifest_optional()
+    {
+        panic!("build.rs: failed to compile Windows resources: {e:?}");
+    }
+}
+
+#[cfg(not(windows))]
+fn compile_windows_resources() {}
+
 /// Directory shared with the schema/gresource/locale outputs
-/// (`target/share`), derived from `OUT_DIR` (target/debug/build/meld-rs-xxx/out).
+/// (`target/<profile>/share`), derived from `OUT_DIR` by locating Cargo's
+/// `build` directory (which has a different depth on Windows).
 fn target_share_dir(out_dir: &Path) -> Option<PathBuf> {
     out_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| p.parent())
-        .map(|p| p.join("share"))
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .map(|profile_dir| profile_dir.join("share"))
 }
 
 fn compile_schemas(out_dir: &Path) {
