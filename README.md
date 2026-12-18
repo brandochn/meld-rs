@@ -133,8 +133,9 @@ and `wget`; `linuxdeploy` is downloaded automatically on first run.
 
 ### Building Windows packages
 
-From an MSYS2 MINGW64 shell with Rust, the GTK 4 development packages, WiX
-(`wix`), NSIS (`makensis`), `zip` and `cygpath` available, run:
+From an MSYS2 UCRT64 shell with Rust and the UCRT64 GTK 4 development packages
+(`mingw-w64-ucrt-x86_64-*`), WiX (`wix`), NSIS (`makensis`), `zip` and
+`cygpath` available, run:
 
 ```bash
 ./scripts/package-windows.sh

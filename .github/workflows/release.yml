@@ -123,22 +123,22 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           echo "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
 
-      - name: Set up MSYS2 MINGW64
+      - name: Set up MSYS2 UCRT64
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
           install: >-
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-gettext-tools
-            mingw-w64-x86_64-glib2
-            mingw-w64-x86_64-gtk4
-            mingw-w64-x86_64-gtksourceview5
-            mingw-w64-x86_64-libadwaita
-            mingw-w64-x86_64-nsis
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-rust
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gettext-tools
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-gtksourceview5
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rust
             zip
 
       - name: Show tool versions

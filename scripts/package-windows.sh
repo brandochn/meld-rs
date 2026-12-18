@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and package meld-rs for Windows x64 (MSYS2 MINGW64).
+# Build and package meld-rs for Windows x64 (MSYS2 UCRT64).
 #
 # Produces:
 #   publish/meld-rs-<version>-x64-portable.zip
@@ -25,12 +25,14 @@ elif [ "$#" -gt 0 ]; then
     exit 2
 fi
 
-# ── Locate the MSYS2 MINGW64 runtime ───────────────────────────────────────
+# ── Locate the MSYS2 UCRT64 runtime ────────────────────────────────────────
 if [ -z "${MINGW_PREFIX:-}" ]; then
-    if [ -d /mingw64 ]; then
+    if [ -d /ucrt64 ]; then
+        MINGW_PREFIX=/ucrt64
+    elif [ -d /mingw64 ]; then
         MINGW_PREFIX=/mingw64
     else
-        echo "ERROR: MINGW_PREFIX is not set and /mingw64 was not found." >&2
+        echo "ERROR: MINGW_PREFIX is not set and /ucrt64 was not found." >&2
         exit 1
     fi
 fi
@@ -79,7 +81,7 @@ rm -rf "${staging}"
 mkdir -p "${staging}"
 cp -f "${binary}" "${staging}/meld-rs.exe"
 
-# ── 3. Collect the transitive DLL closure from the MINGW64 runtime ─────────
+# ── 3. Collect the transitive DLL closure from the UCRT64 runtime ──────────
 echo "==> Collecting DLL dependencies"
 prefix_real="$(realpath "${MINGW_PREFIX}")"
 staging_real="$(realpath "${staging}")"

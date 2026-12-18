@@ -42,7 +42,8 @@ cargo run -- file_a.txt file_b.txt
 On Windows use the provided scripts (`scripts/build.ps1`, `scripts/run.ps1`) so
 that the MSYS2 GTK 4 DLLs are on `PATH`. To build the Windows release packages
 (portable ZIP, MSI and setup EXE) locally, run `./scripts/package-windows.sh`
-from an MSYS2 MINGW64 shell with WiX and NSIS installed.
+from an MSYS2 UCRT64 shell with the UCRT64 GTK 4 packages, WiX and NSIS
+installed.
 
 See [docs/architecture.md](docs/architecture.md) for an overview of the module
 structure and the Python Meld to Rust component mapping.
