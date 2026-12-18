@@ -1,13 +1,14 @@
 name: Release
 
-# Builds the Linux AppImage.  It is published as a GitHub release only when a
-# version tag is pushed; every other trigger just verifies the packaging.
+# Builds the Linux AppImage and the Windows x64 packages. They are published
+# as a GitHub release only when a version tag is pushed; every other trigger
+# just verifies the packaging.
 #
 #   * `pull_request` (targeting main) and `workflow_dispatch` build and test the
-#     AppImage and keep it as a workflow artifact, so the packaging can be
+#     packages and keep them as workflow artifacts, so packaging can be
 #     smoke-tested without publishing anything.
 #   * Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`)
-#     additionally creates the release for that tag and uploads the AppImage.
+#     additionally creates the release for that tag and uploads all assets.
 on:
   push:
     tags:
@@ -17,13 +18,12 @@ on:
       - main
   workflow_dispatch:
 
-# Needed to create the release and upload its assets.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   appimage:
-    name: Build and publish AppImage
+    name: Build AppImage
     # Pinned to the oldest supported LTS on purpose.  The AppImage bundles the
     # GTK stack but not glibc, so building on an older release keeps it
     # runnable on more systems.  It is also an exact match for the crate
@@ -103,17 +103,140 @@ jobs:
           path: publish/*.AppImage
           if-no-files-found: error
 
-      # Only tag pushes publish a release; PR and manual runs stop above.
-      - name: Publish the GitHub release
+  windows:
+    name: Build Windows x64 packages
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET for WiX
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+
+      - name: Set up MSYS2 MINGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-gettext-tools
+            mingw-w64-x86_64-glib2
+            mingw-w64-x86_64-gtk4
+            mingw-w64-x86_64-gtksourceview5
+            mingw-w64-x86_64-libadwaita
+            mingw-w64-x86_64-nsis
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-rust
+            zip
+
+      - name: Show tool versions
+        shell: msys2 {0}
+        run: |
+          export PATH="$(cygpath -u "${USERPROFILE}")/.dotnet/tools:${PATH}"
+          cargo --version
+          rustc -vV
+          pkg-config --modversion gtk4 gtksourceview-5 libadwaita-1
+          makensis -VERSION
+          wix --version
+          cargo_version="$(cargo --version | awk '{print $2}')"
+          awk -v v="${cargo_version}" 'BEGIN {
+            split(v, a, ".");
+            if (a[1] + 0 < 1 || (a[1] + 0 == 1 && a[2] + 0 < 81)) exit 1;
+          }' || { echo "::error::Rust 1.81 or newer is required"; exit 1; }
+          rustc -vV | grep -q '^host: x86_64-pc-windows-gnu$'
+          pkg-config --atleast-version=4.14 gtk4
+          pkg-config --atleast-version=5.12 gtksourceview-5
+          pkg-config --atleast-version=1.5 libadwaita-1
+
+      - name: Run tests
+        shell: msys2 {0}
+        run: cargo test --no-default-features --locked
+
+      - name: Check that the tag matches the Cargo version
         if: startsWith(github.ref, 'refs/tags/')
+        shell: msys2 {0}
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "${version}" != "${tag}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the Cargo.toml version ${version}."
+            exit 1
+          fi
+          echo "Building meld-rs ${version} from tag ${GITHUB_REF_NAME}."
+
+      - name: Build Windows packages
+        shell: msys2 {0}
+        run: |
+          export PATH="$(cygpath -u "${USERPROFILE}")/.dotnet/tools:${PATH}"
+          ./scripts/package-windows.sh
+
+      - name: Verify Windows artifacts
+        shell: msys2 {0}
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)"
+          count="$(ls publish/meld-rs-${version}-x64-setup.exe \
+            publish/meld-rs-${version}-x64.msi \
+            publish/meld-rs-${version}-x64-portable.zip 2>/dev/null | wc -l)"
+          if [ "${count}" -ne 3 ]; then
+            echo "::error::Expected three Windows artifacts for ${version}, found ${count}."
+            exit 1
+          fi
+          ls -l publish/meld-rs-${version}-x64-*
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: meld-rs-windows-x64
+          path: |
+            publish/meld-rs-*-x64-setup.exe
+            publish/meld-rs-*-x64.msi
+            publish/meld-rs-*-x64-portable.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [appimage, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mapfile -t assets < <(find dist -type f \( \
+            -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.zip' \
+            \) | sort)
+          if [ "${#assets[@]}" -ne 4 ]; then
+            echo "::error::Expected four release assets (AppImage + 3 Windows), found ${#assets[@]}."
+            printf '%s\n' "${assets[@]}"
+            exit 1
+          fi
+          printf '%s\n' "${assets[@]}"
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" publish/*.AppImage --clobber
+            gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes \
-              publish/*.AppImage
+              "${assets[@]}"
           fi

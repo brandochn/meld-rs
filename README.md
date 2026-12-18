@@ -45,10 +45,10 @@ comparison, 3-way merge, and version control integration (Git, SVN, Mercurial).
 
 ## Download
 
-Prebuilt Linux AppImages are attached to the
+Prebuilt Linux AppImages and Windows x64 packages are attached to the
 [GitHub releases](https://github.com/brandochn/meld-rs/releases) — built
 automatically when a version tag is pushed. `scripts/build-appimage.sh` also
-writes new ones into [`publish/`](publish/) when run locally.
+writes new AppImages into [`publish/`](publish/) when run locally.
 
 The AppImage is self-contained: no installation is required, and because the
 GTK 4 runtime is bundled you do not need any system packages.
@@ -57,6 +57,17 @@ GTK 4 runtime is bundled you do not need any system packages.
 chmod +x meld-rs-0.1.11-x86_64.AppImage
 ./meld-rs-0.1.11-x86_64.AppImage file_a.txt file_b.txt
 ```
+
+Windows x64 releases provide three artifacts:
+
+- `meld-rs-<version>-x64-setup.exe` — NSIS installer for all users.
+- `meld-rs-<version>-x64.msi` — WiX MSI package for all users.
+- `meld-rs-<version>-x64-portable.zip` — portable directory (binary, GTK 4
+  runtime DLLs, runtime data and translations); extract and run `meld-rs.exe`.
+
+> [!NOTE]
+> The Windows installers and binaries are currently unsigned, so Windows
+> SmartScreen may show a warning when they are downloaded or started.
 
 ## Requirements
 
@@ -120,10 +131,26 @@ writes the resulting AppImage into `publish/`:
 It requires `cargo`, `msgfmt` (gettext), `patchelf`, `glib-compile-schemas`
 and `wget`; `linuxdeploy` is downloaded automatically on first run.
 
+### Building Windows packages
+
+From an MSYS2 MINGW64 shell with Rust, the GTK 4 development packages, WiX
+(`wix`), NSIS (`makensis`), `zip` and `cygpath` available, run:
+
+```bash
+./scripts/package-windows.sh
+# -> publish/meld-rs-0.1.11-x64-portable.zip
+# -> publish/meld-rs-0.1.11-x64.msi
+# -> publish/meld-rs-0.1.11-x64-setup.exe
+```
+
+The script builds the release binary, bundles the runtime DLLs and data, and
+validates the staging directory before creating the three artifacts.
+
 ### Releasing
 
 Pushing a version tag that matches the `version` in `Cargo.toml` builds the
-AppImage on GitHub Actions and attaches it to a GitHub release:
+AppImage and the Windows x64 packages on GitHub Actions and attaches all four
+artifacts to a GitHub release:
 
 ```bash
 git tag v0.1.11
@@ -132,8 +159,8 @@ git push origin v0.1.11
 
 The workflow lives in `.github/workflows/release.yml`. It can also be started by
 hand from the repository's *Actions* tab; in that case it only verifies the
-packaging and keeps the AppImage as a workflow artifact instead of publishing a
-release.
+packaging and keeps the AppImage and Windows artifacts as workflow artifacts
+instead of publishing a release.
 
 ## Running
 
